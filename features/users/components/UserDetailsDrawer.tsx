@@ -180,6 +180,12 @@ export function UserDetailsDrawer({
                   <Calendar className="h-3 w-3" />
                   Joined {formatShortDate(target.joinedDate)}
                 </span>
+                {target.createdAt && (
+                  <span className="inline-flex items-center gap-1">
+                    <Calendar className="h-3 w-3" />
+                    Account Created {formatShortDate(target.createdAt.slice(0, 10))}
+                  </span>
+                )}
               </div>
             </div>
           </div>

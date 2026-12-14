@@ -5,6 +5,7 @@ import { ArrowLeft, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { HrLayout } from '@/features/hr';
 import { resolveOptionalHrContextForCurrentUser } from '@/features/hr/lib/authorization';
 import { WorkspaceProvider } from '@/features/providers';
+import { ForcePasswordChangeGate } from '@/features/auth/components/ForcePasswordChangeGate';
 import { loadHrWorkspaceReferenceBundle } from '@/lib/workspace-loader';
 
 async function HrLayoutGuard({ children }: { children: React.ReactNode }) {
@@ -13,6 +14,10 @@ async function HrLayoutGuard({ children }: { children: React.ReactNode }) {
 
   if (!user) {
     redirect('/login?next=/hr');
+  }
+
+  if (user.mustChangePassword) {
+    return <ForcePasswordChangeGate userName={user.name} userEmail={user.email} />;
   }
 
   if (!context) {

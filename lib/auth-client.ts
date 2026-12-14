@@ -74,7 +74,7 @@ export function isRouteAllowedForUser(
     return true;
   }
   if (pathname.startsWith('/dashboard/users')) {
-    return hasAnyClientPermission(user, ['users.create', 'users.edit', 'users.manage_roles', 'users.delete']);
+    return false; // ADMIN only
   }
   if (pathname.startsWith('/dashboard/roles')) {
     return false; // ADMIN only

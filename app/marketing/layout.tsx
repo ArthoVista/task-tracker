@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { ArrowLeft, ShieldAlert } from 'lucide-react';
 import { MarketingPortalLayout } from '@/features/marketing/components';
+import { ForcePasswordChangeGate } from '@/features/auth/components/ForcePasswordChangeGate';
 import { resolveOptionalMarketingContextForCurrentUser } from '@/features/marketing/lib/authorization';
 
 async function MarketingLayoutGuard({
@@ -15,6 +16,10 @@ async function MarketingLayoutGuard({
 
   if (!user) {
     redirect('/login?next=/marketing');
+  }
+
+  if (user.mustChangePassword) {
+    return <ForcePasswordChangeGate userName={user.name} userEmail={user.email} />;
   }
 
   if (!context) {

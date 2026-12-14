@@ -176,3 +176,18 @@ export async function updateTeamUserRecord(
     include: TEAM_USER_INCLUDE,
   });
 }
+
+export async function resetTeamUserPasswordRecord(
+  userId: string,
+  passwordHash: string,
+  db: TeamDbClient = prisma
+): Promise<TeamUserRow> {
+  return db.user.update({
+    where: { id: userId },
+    data: {
+      passwordHash,
+      tokenVersion: { increment: 1 },
+    },
+    include: TEAM_USER_INCLUDE,
+  });
+}

@@ -287,9 +287,6 @@ export function SidebarContent({
     });
 
     const customSecondary: NavItem[] = [];
-    if (permissions.canCreateUsers || permissions.canEditUsers) {
-      customSecondary.push({ label: 'User Management', href: '/dashboard/users', icon: UserCog });
-    }
     if (permissions.canViewTeamAnalytics) {
       customSecondary.push({ label: 'Analytics', href: '/dashboard/analytics', icon: BarChart3 });
     }

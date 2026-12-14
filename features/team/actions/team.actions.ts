@@ -24,16 +24,38 @@ import type {
   PaginatedResult,
 } from '@/features/hr/types';
 import {
+  createEmployeeWithCredentialsService,
   createTeamMemberService,
   deleteTeamMemberService,
   getUserByIdService,
   getUserLifecycleDependenciesService,
   listUsersDirectoryService,
+  resetEmployeePasswordService,
   updateTeamMemberService,
   type CreateTeamMemberInputData,
 } from '../services/team.service';
 
 export type CreateTeamMemberInputAction = CreateTeamMemberInputData;
+
+export async function createEmployeeAccountAction(
+  input: CreateTeamMemberInputAction
+): Promise<ActionResult<{ user: TeamMember; temporaryPassword?: string }>> {
+  return measurePerf(
+    'team:createEmployee',
+    async () => {
+      try {
+        const actor = await requireAdmin();
+        return await createEmployeeWithCredentialsService(actor, input);
+      } catch (err) {
+        return {
+          ok: false,
+          error: getActionErrorMessage(err, 'Failed to create employee account.'),
+        };
+      }
+    },
+    'action'
+  );
+}
 
 export async function createTeamMemberAction(
   input: CreateTeamMemberInputAction
@@ -42,7 +64,7 @@ export async function createTeamMemberAction(
     'team:createMember',
     async () => {
       try {
-        const actor = await requirePermission('users.create');
+        const actor = await requireAdmin();
         return await createTeamMemberService(actor, input);
       } catch (err) {
         return {
@@ -61,6 +83,7 @@ export async function updateTeamMemberAction(
     name: string;
     email: string;
     password: string;
+    requirePasswordChange: boolean;
     roleTitle: string;
     systemRole: UserRole;
     roleId: string;
@@ -85,7 +108,7 @@ export async function updateTeamMemberAction(
     return await measurePerf(
       'team:updateMember',
       async () => {
-        const actor = await requirePermission('users.edit');
+        const actor = await requireAdmin();
         const result = await updateTeamMemberService(actor, userId, updates);
         if (result.ok) {
           invalidateAuthCache(userId);
@@ -98,6 +121,25 @@ export async function updateTeamMemberAction(
     return {
       ok: false,
       error: getActionErrorMessage(err, 'Failed to update team member.'),
+    };
+  }
+}
+
+export async function resetEmployeePasswordAction(
+  userId: string,
+  input: {
+    password?: string;
+    autoGenerate?: boolean;
+    requirePasswordChange?: boolean;
+  }
+): Promise<ActionResult<{ user: TeamMember; temporaryPassword?: string }>> {
+  try {
+    const actor = await requireAdmin();
+    return await resetEmployeePasswordService(actor, userId, input);
+  } catch (err) {
+    return {
+      ok: false,
+      error: getActionErrorMessage(err, 'Failed to reset employee password.'),
     };
   }
 }
@@ -145,7 +187,7 @@ export async function listUsersDirectoryAction(input?: {
   pageSize?: number;
 }): Promise<ActionResult<PaginatedResult<HrEmployeeDTO>>> {
   try {
-    const actor = await requirePermission('users.view');
+    const actor = await requireAdmin();
     return await listUsersDirectoryService(actor, input);
   } catch (err) {
     return {
@@ -162,7 +204,7 @@ export async function getUserLifecycleDependenciesAction(
   userId: string
 ): Promise<ActionResult<HrEmployeeDependencySummaryDTO>> {
   try {
-    const actor = await requirePermission(['users.edit', 'users.delete']);
+    const actor = await requireAdmin();
     return await getUserLifecycleDependenciesService(actor, userId);
   } catch (err) {
     return {

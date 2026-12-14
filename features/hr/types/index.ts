@@ -253,6 +253,7 @@ export interface HrEmployeeDTO {
   initials: string;
   location: string;
   joinedDate: string;
+  createdAt?: string;
   bio: string;
   offboardedAt: string | null;
   deletedAt: string | null;

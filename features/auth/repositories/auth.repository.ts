@@ -15,7 +15,9 @@ export const AUTH_LOGIN_USER_SELECT = {
 
 export type AuthLoginUserRow = Prisma.UserGetPayload<{
   select: typeof AUTH_LOGIN_USER_SELECT;
-}>;
+}> & {
+  mustChangePassword?: boolean;
+};
 
 export async function hasAnyWorkspaceUsers(
   db: AuthDbClient = prisma
@@ -64,6 +66,8 @@ interface ConsolidatedLoginRow {
   initials: string;
   location: string;
   joinedDate: string;
+  createdAt: Date | string;
+  mustChangePassword: boolean;
   bio: string;
   permissions: string[] | null;
   memberProjectIds: string[] | null;
@@ -112,7 +116,17 @@ export async function findUserWithScopesForLoginByEmail(email: string): Promise<
       u."initials",
       u."location",
       u."joinedDate",
+      u."createdAt",
       u."bio",
+      COALESCE((
+        SELECT al."action" = 'AUTH_TEMP_PASSWORD_ISSUED'
+        FROM "AuditLog" al
+        WHERE al."targetType" = 'USER'
+          AND al."targetId" = u."id"
+          AND al."action" IN ('AUTH_TEMP_PASSWORD_ISSUED', 'AUTH_TEMP_PASSWORD_CHANGED')
+        ORDER BY al."createdAt" DESC
+        LIMIT 1
+      ), false) AS "mustChangePassword",
       COALESCE(
         (
           SELECT ARRAY_AGG(p."key")
@@ -183,6 +197,11 @@ export async function findUserWithScopesForLoginByEmail(email: string): Promise<
       initials: row.initials,
       location: row.location,
       joinedDate: row.joinedDate,
+      createdAt:
+        row.createdAt instanceof Date
+          ? row.createdAt
+          : new Date(row.createdAt),
+      mustChangePassword: Boolean(row.mustChangePassword),
       bio: row.bio,
       role: {
         name: row.roleName,
@@ -248,4 +267,42 @@ export async function runSerializableAuthTransaction<T>(
   fn: (tx: Prisma.TransactionClient) => Promise<T>
 ): Promise<T> {
   return prisma.$transaction(fn, { isolationLevel: 'Serializable' });
+}
+
+export async function findUserAuthPasswordRecordById(
+  userId: string,
+  db: AuthDbClient = prisma
+): Promise<{
+  id: string;
+  passwordHash: string;
+  status: string;
+  deletedAt: Date | null;
+} | null> {
+  return db.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      passwordHash: true,
+      status: true,
+      deletedAt: true,
+    },
+  });
+}
+
+export async function updateUserPasswordWithTokenBump(
+  userId: string,
+  passwordHash: string,
+  db: AuthDbClient = prisma
+): Promise<{ id: string; tokenVersion: number }> {
+  return db.user.update({
+    where: { id: userId },
+    data: {
+      passwordHash,
+      tokenVersion: { increment: 1 },
+    },
+    select: {
+      id: true,
+      tokenVersion: true,
+    },
+  });
 }

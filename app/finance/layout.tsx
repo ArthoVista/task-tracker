@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { ShieldAlert, ArrowLeft } from 'lucide-react';
 import { FinanceLayout } from '@/features/finance';
+import { ForcePasswordChangeGate } from '@/features/auth/components/ForcePasswordChangeGate';
 import { resolveOptionalFinanceContextForCurrentUser } from '@/features/finance/lib/authorization';
 
 async function FinanceLayoutGuard({
@@ -15,6 +16,10 @@ async function FinanceLayoutGuard({
 
   if (!user) {
     redirect('/login?next=/finance');
+  }
+
+  if (user.mustChangePassword) {
+    return <ForcePasswordChangeGate userName={user.name} userEmail={user.email} />;
   }
 
   if (!context) {

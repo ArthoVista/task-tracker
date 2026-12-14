@@ -45,6 +45,8 @@ export function serializeAuthUser(user: AuthUser): TeamMember {
     initials: user.initials,
     location: user.location,
     joinedDate: user.joinedDate,
+    createdAt: user.createdAt ? user.createdAt.toISOString() : undefined,
+    mustChangePassword: Boolean(user.mustChangePassword),
     bio: user.bio,
     permissions: user.permissions,
   };
@@ -85,6 +87,8 @@ export interface DbUserWithRelations {
   initials: string;
   location: string;
   joinedDate: string;
+  createdAt?: Date;
+  mustChangePassword?: boolean;
   bio: string;
 }
 
@@ -126,6 +130,8 @@ export function serializeUser(u: DbUserWithRelations): TeamMember {
     initials: u.initials,
     location: u.location,
     joinedDate: u.joinedDate,
+    ...(u.createdAt ? { createdAt: u.createdAt.toISOString() } : {}),
+    ...(u.mustChangePassword !== undefined ? { mustChangePassword: u.mustChangePassword } : {}),
     bio: u.bio,
     permissions: u.role.rolePermissions
       ? (u.role.rolePermissions.map((rp) => rp.permission.key) as PermissionKey[])

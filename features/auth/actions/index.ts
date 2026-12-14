@@ -1,4 +1,5 @@
 export {
+  changeTemporaryPasswordAction,
   getAuthStatusAction,
   type AuthSessionStatus,
 } from './session.actions';

@@ -301,6 +301,8 @@ export interface TeamMember {
   initials: string;
   location: string;
   joinedDate: string;
+  createdAt?: string;
+  mustChangePassword?: boolean;
   bio: string;
   permissions?: PermissionKey[];
 }

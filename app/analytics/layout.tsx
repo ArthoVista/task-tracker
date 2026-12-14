@@ -6,6 +6,7 @@ import {
   AnalyticsPortalLayout,
 } from '@/features/business-analytics/components';
 import { resolveOptionalAnalyticsContextForCurrentUser } from '@/features/business-analytics/lib';
+import { ForcePasswordChangeGate } from '@/features/auth/components/ForcePasswordChangeGate';
 
 async function AnalyticsLayoutGuard({
   children,
@@ -17,6 +18,10 @@ async function AnalyticsLayoutGuard({
 
   if (!user) {
     redirect('/login?next=/analytics');
+  }
+
+  if (user.mustChangePassword) {
+    return <ForcePasswordChangeGate userName={user.name} userEmail={user.email} />;
   }
 
   if (!context) {

@@ -78,8 +78,9 @@ import {
   updateTaskStatusAction,
 } from '@/features/tasks/actions';
 import {
-  createTeamMemberAction,
+  createEmployeeAccountAction,
   deleteTeamMemberAction,
+  resetEmployeePasswordAction,
   updateTeamMemberAction,
 } from '@/features/team/actions/team.actions';
 import {
@@ -143,6 +144,8 @@ export interface CreateUserInput {
   name: string;
   email: string;
   password?: string;
+  autoGeneratePassword?: boolean;
+  requirePasswordChange?: boolean;
   roleTitle: string;
   roleId?: string;
   systemRole?: UserRole;
@@ -167,6 +170,7 @@ export interface UpdateUserInput {
   name?: string;
   email?: string;
   password?: string;
+  requirePasswordChange?: boolean;
   roleTitle?: string;
   roleId?: string;
   systemRole?: UserRole;
@@ -297,6 +301,17 @@ interface WorkspaceContextValue {
   removeProjectMember: (projectId: string, userId: string) => Promise<boolean>;
 
   // User management operations
+  createEmployeeAccount: (
+    input: CreateUserInput
+  ) => Promise<{ user: TeamMember; temporaryPassword?: string } | null>;
+  resetEmployeePassword: (
+    id: string,
+    input: {
+      password?: string;
+      autoGenerate?: boolean;
+      requirePasswordChange?: boolean;
+    }
+  ) => Promise<{ user: TeamMember; temporaryPassword?: string } | null>;
   createUser: (input: CreateUserInput) => Promise<TeamMember | null>;
   updateUser: (id: string, updates: UpdateUserInput) => Promise<TeamMember | null>;
   deleteUser: (
@@ -1563,23 +1578,63 @@ function mergeUpdatedTaskPayload(existing: Task, incoming: Task): Task {
   );
 
   // User Management
-  const createUser = useCallback(
-    async (input: CreateUserInput): Promise<TeamMember | null> => {
-      const res = await createTeamMemberAction(input);
+  const createEmployeeAccount = useCallback(
+    async (
+      input: CreateUserInput
+    ): Promise<{ user: TeamMember; temporaryPassword?: string } | null> => {
+      const res = await createEmployeeAccountAction(input);
       if (!res.ok) {
-        pushToast({ title: 'Create user failed', description: res.error, variant: 'danger' });
+        pushToast({ title: 'Create employee failed', description: res.error, variant: 'danger' });
         return null;
       }
       setTeamMembers((prev) =>
-        [...prev, res.data].sort((a, b) => a.name.localeCompare(b.name))
+        [...prev, res.data.user].sort((a, b) => a.name.localeCompare(b.name))
       );
       setRoles((prev) =>
         prev.map((r) =>
-          r.id === res.data.roleId ? { ...r, userCount: r.userCount + 1 } : r
+          r.id === res.data.user.roleId ? { ...r, userCount: r.userCount + 1 } : r
         )
       );
       pushToast({
-        title: `${res.data.name} account created`,
+        title: `${res.data.user.name} account created`,
+        variant: 'success',
+      });
+      return res.data;
+    },
+    [pushToast]
+  );
+
+  const createUser = useCallback(
+    async (input: CreateUserInput): Promise<TeamMember | null> => {
+      const res = await createEmployeeAccount(input);
+      return res ? res.user : null;
+    },
+    [createEmployeeAccount]
+  );
+
+  const resetEmployeePassword = useCallback(
+    async (
+      id: string,
+      input: {
+        password?: string;
+        autoGenerate?: boolean;
+        requirePasswordChange?: boolean;
+      }
+    ): Promise<{ user: TeamMember; temporaryPassword?: string } | null> => {
+      const res = await resetEmployeePasswordAction(id, input);
+      if (!res.ok) {
+        pushToast({
+          title: 'Password reset failed',
+          description: res.error,
+          variant: 'danger',
+        });
+        return null;
+      }
+      setTeamMembers((prev) =>
+        prev.map((m) => (m.id === id ? res.data.user : m))
+      );
+      pushToast({
+        title: `Password reset for ${res.data.user.name}`,
         variant: 'success',
       });
       return res.data;
@@ -2064,6 +2119,8 @@ function mergeUpdatedTaskPayload(existing: Task, incoming: Task): Task {
       deleteProject,
       addProjectMember,
       removeProjectMember,
+      createEmployeeAccount,
+      resetEmployeePassword,
       createUser,
       updateUser,
       deleteUser,
@@ -2142,6 +2199,8 @@ function mergeUpdatedTaskPayload(existing: Task, incoming: Task): Task {
       deleteProject,
       addProjectMember,
       removeProjectMember,
+      createEmployeeAccount,
+      resetEmployeePassword,
       createUser,
       updateUser,
       deleteUser,

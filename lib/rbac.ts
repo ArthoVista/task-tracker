@@ -43,6 +43,8 @@ export interface AuthUser {
   initials: string;
   location: string;
   joinedDate: string;
+  createdAt?: Date;
+  mustChangePassword?: boolean;
   bio: string;
   permissions: PermissionKey[];
   memberProjectIds: Set<string>;
@@ -133,6 +135,7 @@ export const AUTH_USER_SELECT = {
   initials: true,
   location: true,
   joinedDate: true,
+  createdAt: true,
   bio: true,
   role: {
     select: {
@@ -217,7 +220,7 @@ export async function loadAuthScopeRelations(
 }
 
 export function hydrateAuthUserFromDbRow(
-  user: AuthUserDbRow,
+  user: Omit<AuthUserDbRow, 'createdAt'> & { createdAt?: Date; mustChangePassword?: boolean },
   scopes: AuthScopeRelations
 ): AuthUser {
   const isAdmin = user.role.isAdmin || user.role.name === 'ADMIN';
@@ -254,6 +257,8 @@ export function hydrateAuthUserFromDbRow(
     initials: user.initials,
     location: user.location,
     joinedDate: user.joinedDate,
+    createdAt: user.createdAt,
+    mustChangePassword: Boolean(user.mustChangePassword),
     bio: user.bio,
     permissions,
     ...scopes,
@@ -289,6 +294,8 @@ interface ConsolidatedAuthUserRow {
   initials: string;
   location: string;
   joinedDate: string;
+  createdAt: Date | string;
+  mustChangePassword: boolean;
   bio: string;
   permissions: string[] | null;
   memberProjectIds: string[] | null;
@@ -344,7 +351,17 @@ export async function loadAuthUserById(userId: string): Promise<AuthUser | null>
         u."initials",
         u."location",
         u."joinedDate",
+        u."createdAt",
         u."bio",
+        COALESCE((
+          SELECT al."action" = 'AUTH_TEMP_PASSWORD_ISSUED'
+          FROM "AuditLog" al
+          WHERE al."targetType" = 'USER'
+            AND al."targetId" = u."id"
+            AND al."action" IN ('AUTH_TEMP_PASSWORD_ISSUED', 'AUTH_TEMP_PASSWORD_CHANGED')
+          ORDER BY al."createdAt" DESC
+          LIMIT 1
+        ), false) AS "mustChangePassword",
         COALESCE(
           (
             SELECT ARRAY_AGG(p."key")
@@ -423,6 +440,11 @@ export async function loadAuthUserById(userId: string): Promise<AuthUser | null>
         initials: row.initials,
         location: row.location,
         joinedDate: row.joinedDate,
+        createdAt:
+          row.createdAt instanceof Date
+            ? row.createdAt
+            : new Date(row.createdAt),
+        mustChangePassword: Boolean(row.mustChangePassword),
         bio: row.bio,
         role: {
           name: row.roleName,
@@ -775,6 +797,12 @@ export async function requirePermission(
   permission: PermissionKey | PermissionKey[]
 ): Promise<AuthUser> {
   const user = await requireAuth();
+  if (user.mustChangePassword) {
+    throw new AuthError(
+      'Temporary password change required before accessing workspace actions.',
+      403
+    );
+  }
   const allowed = Array.isArray(permission)
     ? hasAnyPermission(user, permission)
     : hasPermission(user, permission);
@@ -789,6 +817,12 @@ export async function requirePermission(
 
 export async function requireAdmin(): Promise<AuthUser> {
   const user = await requireAuth();
+  if (user.mustChangePassword) {
+    throw new AuthError(
+      'Temporary password change required before accessing admin actions.',
+      403
+    );
+  }
   if (!user.isAdmin && user.roleName !== 'ADMIN') {
     throw new AuthError('Forbidden: ADMIN authority required.', 403);
   }
@@ -811,11 +845,19 @@ export function normalizeLoginRole(
   departmentName?: string | null,
   isAdmin?: boolean
 ): LoginRole {
-  if (rawLoginRole && VALID_LOGIN_ROLES.has(rawLoginRole as LoginRole)) {
+  if (
+    rawLoginRole &&
+    VALID_LOGIN_ROLES.has(rawLoginRole as LoginRole) &&
+    (rawLoginRole !== 'Admin' || Boolean(isAdmin))
+  ) {
     return rawLoginRole as LoginRole;
   }
-  if (isAdmin || departmentName === 'Admin') return 'Admin';
-  if (departmentName && VALID_LOGIN_ROLES.has(departmentName as LoginRole)) {
+  if (isAdmin || (departmentName === 'Admin' && Boolean(isAdmin))) return 'Admin';
+  if (
+    departmentName &&
+    departmentName !== 'Admin' &&
+    VALID_LOGIN_ROLES.has(departmentName as LoginRole)
+  ) {
     return departmentName as LoginRole;
   }
   return 'IT';

@@ -9,6 +9,7 @@ import { Modal } from '@/components/common/Modal';
 import { AccessDenied } from '@/components/common/AccessDenied';
 import { OverlayLoadingFallback } from '@/components/common/LazyFallback';
 import { useWorkspace } from '@/features/providers';
+import { ForcePasswordChangeGate } from '@/features/auth/components/ForcePasswordChangeGate';
 import { isRouteAllowedForUser } from '@/lib/auth-client';
 
 const CreateTaskDialog = dynamic(
@@ -65,6 +66,15 @@ export function DashboardLayout({ children }: { children: React.ReactNode }) {
           {authReady ? 'Redirecting to sign in...' : 'Loading workspace...'}
         </div>
       </div>
+    );
+  }
+
+  if (currentMember.mustChangePassword) {
+    return (
+      <ForcePasswordChangeGate
+        userName={currentMember.name}
+        userEmail={currentMember.email}
+      />
     );
   }
 

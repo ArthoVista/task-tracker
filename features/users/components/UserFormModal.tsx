@@ -1,6 +1,8 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import Link from 'next/link';
+import { Check, Copy, KeyRound, Shield } from 'lucide-react';
 import { Modal } from '@/components/common/Modal';
 import { useWorkspace } from '@/features/providers';
 import { listOnboardingTemplatesAction } from '@/features/hr/actions/onboarding.actions';
@@ -29,9 +31,18 @@ interface UserFormModalProps {
 function UserFormBody({
   editingUser,
   onDone,
+  onCredentialsCreated,
 }: {
   editingUser: TeamMember | null;
   onDone: () => void;
+  onCredentialsCreated: (creds: {
+    name: string;
+    email: string;
+    roleName: string;
+    departmentName: string;
+    temporaryPassword: string;
+    mustChangePassword: boolean;
+  }) => void;
 }) {
   const {
     roles,
@@ -40,7 +51,7 @@ function UserFormBody({
     teamMembers,
     permissions,
     currentMember,
-    createUser,
+    createEmployeeAccount,
     updateUser,
   } = useWorkspace();
 
@@ -67,6 +78,8 @@ function UserFormBody({
 
   const [name, setName] = useState(editingUser?.name ?? '');
   const [email, setEmail] = useState(editingUser?.email ?? '');
+  const [autoGeneratePassword, setAutoGeneratePassword] = useState(true);
+  const [requirePasswordChange, setRequirePasswordChange] = useState(true);
   const [password, setPassword] = useState('');
   const [employeeCode, setEmployeeCode] = useState(editingUser?.employeeCode ?? '');
   const [employmentType, setEmploymentType] = useState<EmploymentType>(
@@ -149,10 +162,57 @@ function UserFormBody({
       return;
     }
 
-    setError('');
-    setSubmitting(true);
+    if (!editingUser) {
+      if (!autoGeneratePassword && password.trim().length < 6) {
+        setError('Initial password must be at least 6 characters.');
+        return;
+      }
+
+      setError('');
+      setSubmitting(true);
+
+      const created = await createEmployeeAccount({
+        name: name.trim(),
+        email: email.trim().toLowerCase(),
+        ...(autoGeneratePassword
+          ? { autoGeneratePassword: true, requirePasswordChange }
+          : { password: password.trim(), requirePasswordChange }),
+        roleTitle: roleTitle.trim(),
+        roleId,
+        departmentId,
+        teamId: teamId || null,
+        managerId: managerId || null,
+        teamLeadId: teamLeadId || null,
+        status,
+        availability,
+        employeeCode: employeeCode.trim() || null,
+        employmentType,
+        phone: phone.trim(),
+        location: location.trim() || 'Remote',
+        bio: bio.trim(),
+        ...(onboardingTemplateId ? { onboardingTemplateId, joiningDate } : {}),
+      });
+      setSubmitting(false);
+      if (created) {
+        if (created.temporaryPassword) {
+          onCredentialsCreated({
+            name: created.user.name,
+            email: created.user.email,
+            roleName: formatRoleLabel(created.user.systemRole),
+            departmentName: created.user.department,
+            temporaryPassword: created.temporaryPassword,
+            mustChangePassword: Boolean(created.user.mustChangePassword),
+          });
+        } else {
+          onDone();
+        }
+      }
+      return;
+    }
 
     if (editingUser) {
+      setError('');
+      setSubmitting(true);
       const updated = await updateUser(editingUser.id, {
         name: name.trim(),
         email: email.trim().toLowerCase(),
@@ -172,28 +232,6 @@ function UserFormBody({
       });
       setSubmitting(false);
       if (updated) onDone();
-    } else {
-      const created = await createUser({
-        name: name.trim(),
-        email: email.trim().toLowerCase(),
-        password: password.trim() || undefined,
-        roleTitle: roleTitle.trim(),
-        roleId,
-        departmentId,
-        teamId: teamId || null,
-        managerId: managerId || null,
-        teamLeadId: teamLeadId || null,
-        status,
-        availability,
-        employeeCode: employeeCode.trim() || null,
-        employmentType,
-        phone: phone.trim(),
-        location: location.trim() || 'Remote',
-        bio: bio.trim(),
-        ...(onboardingTemplateId ? { onboardingTemplateId, joiningDate } : {}),
-      });
-      setSubmitting(false);
-      if (created) onDone();
     }
   };
 
@@ -249,23 +287,77 @@ function UserFormBody({
         </div>
 
         {!editingUser && (
-          <div className="min-w-0">
-            <label
-              htmlFor="user-password"
-              className="block text-xs font-medium text-slate-700 mb-1.5"
-            >
-              Initial Password
+          <div className="sm:col-span-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-800">
+                <KeyRound className="h-3.5 w-3.5 text-[#635BDB]" />
+                Account Password Setup
+              </div>
+              <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAutoGeneratePassword(true);
+                    setRequirePasswordChange(true);
+                  }}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                    autoGeneratePassword
+                      ? 'bg-[#635BDB] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Auto-generate Temporary
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAutoGeneratePassword(false)}
+                  className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                    !autoGeneratePassword
+                      ? 'bg-[#635BDB] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Set Password Manually
+                </button>
+              </div>
+            </div>
+
+            {autoGeneratePassword ? (
+              <p className="text-[11px] leading-relaxed text-slate-600">
+                A high-entropy 14-character temporary password will be generated on the server and displayed once after account creation so you can share it securely with the employee.
+              </p>
+            ) : (
+              <div>
+                <label
+                  htmlFor="user-password"
+                  className="block text-xs font-medium text-slate-700 mb-1"
+                >
+                  Initial Password <span className="text-rose-500">*</span>
+                </label>
+                <input
+                  id="user-password"
+                  name="password"
+                  type="password"
+                  required
+                  minLength={6}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="Minimum 6 characters"
+                  className="h-9 w-full rounded-[10px] border border-slate-200 bg-white px-3 text-sm text-slate-900 focus:border-[#635BDB] focus:outline-none"
+                />
+              </div>
+            )}
+
+            <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={requirePasswordChange}
+                onChange={(e) => setRequirePasswordChange(e.target.checked)}
+                className="h-3.5 w-3.5 rounded border-slate-300 text-[#635BDB] focus:ring-[#635BDB]"
+              />
+              <span>Require employee to set a new password on first login</span>
             </label>
-            <input
-              id="user-password"
-              name="password"
-              type="password"
-              autoComplete="new-password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              placeholder="Auto-generated secure password if blank"
-              className="h-9 w-full rounded-[10px] border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#635BDB] focus:outline-none"
-            />
           </div>
         )}
 
@@ -289,12 +381,23 @@ function UserFormBody({
         </div>
 
         <div className="min-w-0">
-          <label
-            htmlFor="user-role"
-            className="block text-xs font-medium text-slate-700 mb-1.5"
-          >
-            RBAC Role
-          </label>
+          <div className="flex items-center justify-between mb-1.5">
+            <label
+              htmlFor="user-role"
+              className="block text-xs font-medium text-slate-700"
+            >
+              RBAC Role
+            </label>
+            {isAdminActor && (
+              <Link
+                href="/dashboard/roles"
+                className="inline-flex items-center gap-1 text-[11px] font-medium text-[#635BDB] hover:text-[#5249C9]"
+              >
+                <Shield className="h-3 w-3" />
+                Manage Role Permissions
+              </Link>
+            )}
+          </div>
           <select
             id="user-role"
             name="roleId"
@@ -307,6 +410,7 @@ function UserFormBody({
               <option key={r.id} value={r.id}>
                 {formatRoleLabel(r.name)}
                 {r.isSystem ? '' : ' (Custom)'}
+                {` — ${r.permissions.length} perms`}
               </option>
             ))}
           </select>
@@ -607,39 +711,182 @@ export function UserFormModal({
   onClose,
   editingUser = null,
 }: UserFormModalProps) {
+  const [createdCredentials, setCreatedCredentials] = useState<{
+    name: string;
+    email: string;
+    roleName: string;
+    departmentName: string;
+    temporaryPassword: string;
+    mustChangePassword: boolean;
+  } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string>('');
+
+  const handleClose = () => {
+    setCreatedCredentials(null);
+    setCopiedKey('');
+    onClose();
+  };
+
+  const handleCopy = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => setCopiedKey((prev) => (prev === key ? '' : prev)), 2000);
+    } catch {
+      // Clipboard API unavailable; text remains selectable in UI.
+    }
+  };
+
   return (
     <Modal
       open={open}
-      onClose={onClose}
-      title={editingUser ? `Edit ${editingUser.name}` : 'Create Employee Account'}
-      subtitle="Configure employee profile, department, reporting hierarchy, and RBAC role."
+      onClose={handleClose}
+      title={
+        createdCredentials
+          ? 'Employee Account Created'
+          : editingUser
+            ? `Edit ${editingUser.name}`
+            : 'Create Employee Account'
+      }
+      subtitle={
+        createdCredentials
+          ? 'Share these credentials securely. The temporary password will not be shown again.'
+          : 'Configure employee profile, department, reporting hierarchy, and RBAC role.'
+      }
       maxWidth="620px"
       footer={
-        <>
+        createdCredentials ? (
           <button
             type="button"
-            onClick={onClose}
-            className="h-9 rounded-[10px] border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            onClick={handleClose}
+            className="h-9 rounded-[10px] bg-[#635BDB] px-5 text-xs font-medium text-white hover:bg-[#5249C9]"
           >
-            Cancel
+            Done
           </button>
-          <button
-            type="submit"
-            form="user-management-form"
-            className="h-9 rounded-[10px] bg-[#635BDB] px-4 text-xs font-medium text-white hover:bg-[#5249C9]"
-          >
-            {editingUser ? 'Save Changes' : 'Create User'}
-          </button>
-        </>
+        ) : (
+          <>
+            <button
+              type="button"
+              onClick={handleClose}
+              className="h-9 rounded-[10px] border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              form="user-management-form"
+              className="h-9 rounded-[10px] bg-[#635BDB] px-4 text-xs font-medium text-white hover:bg-[#5249C9]"
+            >
+              {editingUser ? 'Save Changes' : 'Create Employee'}
+            </button>
+          </>
+        )
       }
     >
-      {open && (
-        <UserFormBody
-          key={editingUser?.id ?? 'new-user'}
-          editingUser={editingUser}
-          onDone={onClose}
-        />
-      )}
+      {open &&
+        (createdCredentials ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+              {createdCredentials.mustChangePassword
+                ? 'One-time credentials below: the employee will be required to change this temporary password immediately after signing in.'
+                : 'One-time credentials shown below. Copy and share securely with the employee.'}
+            </div>
+
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-slate-500">Employee</span>
+                <span className="font-semibold text-slate-900">
+                  {createdCredentials.name} ({createdCredentials.roleName} ·{' '}
+                  {createdCredentials.departmentName})
+                </span>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Work Email
+                  </div>
+                  <div className="truncate font-mono text-xs text-slate-900 select-all">
+                    {createdCredentials.email}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void handleCopy('email', createdCredentials.email)}
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-200 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {copiedKey === 'email' ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-600" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" /> Copy
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
+                <div className="min-w-0">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Temporary Password
+                  </div>
+                  <div className="truncate font-mono text-xs font-semibold text-slate-900 select-all">
+                    {createdCredentials.temporaryPassword}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopy('password', createdCredentials.temporaryPassword)
+                  }
+                  className="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-slate-200 px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {copiedKey === 'password' ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-600" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" /> Copy
+                    </>
+                  )}
+                </button>
+              </div>
+
+              <div className="pt-1 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handleCopy(
+                      'both',
+                      `Email: ${createdCredentials.email}\nTemporary Password: ${createdCredentials.temporaryPassword}`
+                    )
+                  }
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[#635BDB] hover:text-[#5249C9]"
+                >
+                  {copiedKey === 'both' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-emerald-600" /> Copied credentials
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" /> Copy Email &amp; Password
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <UserFormBody
+            key={editingUser?.id ?? 'new-user'}
+            editingUser={editingUser}
+            onDone={handleClose}
+            onCredentialsCreated={(creds) => setCreatedCredentials(creds)}
+          />
+        ))}
     </Modal>
   );
 }

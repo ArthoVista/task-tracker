@@ -8,7 +8,15 @@ import {
   SESSION_COOKIE_OPTIONS,
   verifySessionToken,
 } from '@/lib/session';
-import { AuthError, isSessionStateValid } from '@/lib/rbac';
+import { AuthError, isSessionStateValid, normalizeLoginRole } from '@/lib/rbac';
+import { isRouteAllowedForUser } from '@/lib/auth-client';
+import {
+  registerDepartmentUserService,
+  registerFirstAdminService,
+} from '../services/registration.service';
+import {
+  resetEmployeePasswordSchema,
+} from '@/features/team/schemas/team.schemas';
 import {
   verifyPasswordConstantTime,
 } from '../lib/password.service';
@@ -27,6 +35,7 @@ import {
 } from '../lib/auth-errors';
 import {
   AUTH_MIN_PASSWORD_LENGTH,
+  changeTemporaryPasswordSchema,
   loginInputSchema,
   registerAdminInputSchema,
   registerDepartmentUserSchema,
@@ -258,7 +267,7 @@ test('Auth modular architecture keeps services server-only without "use server",
   for (const rel of [
     'features/auth/services/auth-session.service.ts',
     'features/auth/services/login.service.ts',
-    'features/auth/services/registration.service.ts',
+    'features/auth/services/password-change.service.ts',
   ]) {
     const src = read(rel);
     assert.equal(src.includes('@/lib/prisma'), false, `${rel} must use auth repository instead of @/lib/prisma`);
@@ -273,6 +282,8 @@ test('Auth modular architecture keeps services server-only without "use server",
   assert.ok(authRepo.includes('AUTH_USER_SELECT'));
   assert.ok(authRepo.includes('runSerializableAuthTransaction'));
   assert.ok(authRepo.includes("isolationLevel: 'Serializable'"));
+  assert.ok(authRepo.includes('findUserAuthPasswordRecordById'));
+  assert.ok(authRepo.includes('updateUserPasswordWithTokenBump'));
 
   const authRepoBarrel = read('features/auth/repositories/index.ts');
   for (const sym of [
@@ -283,34 +294,146 @@ test('Auth modular architecture keeps services server-only without "use server",
     'findDepartmentByName',
     'createWorkspaceUser',
     'runSerializableAuthTransaction',
+    'findUserAuthPasswordRecordById',
+    'updateUserPasswordWithTokenBump',
   ]) {
     assert.ok(authRepoBarrel.includes(sym), `Missing repository barrel export ${sym}`);
   }
 
-  // Registration service uses Serializable tx boundary and avoids extra loadAuthUserById queries
+  // Registration service permanently rejects public self-registration
   const regService = read('features/auth/services/registration.service.ts');
-  assert.ok(regService.includes('runSerializableAuthTransaction'));
-  assert.ok(regService.includes('createEmptyAuthScopeRelations'));
-  assert.equal(regService.includes('loadAuthUserById'), false);
-  assert.ok(regService.includes('checkRegistrationThrottle'));
+  assert.ok(regService.includes('PUBLIC_REGISTRATION_DISABLED_MESSAGE'));
+  assert.equal(regService.includes('createWorkspaceUser'), false);
 
-  // Compatibility facade preserves all 5 action signatures
+  // Compatibility facade preserves all action signatures + changeTemporaryPasswordAction
   const facade = read('features/auth/actions/auth.actions.ts');
   for (const fn of [
     'getAuthStatusAction',
     'loginAction',
     'registerFirstAdminAction',
     'registerDepartmentUserAction',
+    'changeTemporaryPasswordAction',
     'logoutAction',
     'AuthSessionStatus',
   ]) {
     assert.ok(facade.includes(fn), `Missing compatibility export ${fn} in auth.actions.ts`);
   }
 
-  // LoginClient guards double-submit and uses modular PasswordField / RoleSelector
+  // LoginClient guards double-submit, preserves RoleSelector & PasswordField, and removes public Sign Up UI
   const loginClient = read('features/auth/components/LoginClient.tsx');
   assert.ok(loginClient.includes('if (submitting || dbError) return;'));
   assert.ok(loginClient.includes('<PasswordField'));
   assert.ok(loginClient.includes('<RoleSelector'));
   assert.ok(loginClient.includes('sanitizePostLoginRedirect'));
+  assert.equal(loginClient.includes('Sign up with your credentials'), false);
+  assert.equal(loginClient.includes('Create Admin Account'), false);
+  assert.equal(loginClient.includes('registerDepartmentUserAction'), false);
+  assert.equal(loginClient.includes('registerFirstAdminAction'), false);
+});
+
+test('Public signup services reject direct calls and admin employee actions enforce requireAdmin + audit logging', async () => {
+  const deptSignup = await registerDepartmentUserService({
+    name: 'Unauthorized Self Signup',
+    email: 'selfsignup@arthovista.com',
+    password: 'Password123!',
+    loginRole: 'IT',
+  });
+  assert.equal(deptSignup.ok, false);
+
+  const adminSignup = await registerFirstAdminService({
+    name: 'Unauthorized Admin Signup',
+    email: 'eviladmin@arthovista.com',
+    password: 'Password123!',
+  });
+  assert.equal(adminSignup.ok, false);
+
+  // Non-Admin accounts cannot use the Admin role selector to resolve or escalate privileges
+  assert.equal(normalizeLoginRole('Admin', 'IT', false), 'IT');
+  assert.equal(normalizeLoginRole('Admin', 'Finance', false), 'Finance');
+  assert.equal(normalizeLoginRole('Admin', 'Admin', true), 'Admin');
+
+  // Non-Admin users cannot access /dashboard/users route even with delegated users.* flags
+  assert.equal(
+    isRouteAllowedForUser('/dashboard/users', {
+      systemRole: 'MANAGER',
+      isAdminRole: false,
+      permissions: ['users.create', 'users.edit', 'users.manage_roles'],
+    }),
+    false
+  );
+  assert.equal(
+    isRouteAllowedForUser('/dashboard/users', {
+      systemRole: 'ADMIN',
+      isAdminRole: true,
+      permissions: [],
+    }),
+    true
+  );
+
+  // Temp password update schema & admin password reset schema validation
+  assert.equal(
+    changeTemporaryPasswordSchema.safeParse({
+      currentPassword: 'OldTempPass123!',
+      newPassword: 'NewStrongPass123!',
+      confirmPassword: 'MismatchPass123!',
+    }).success,
+    false
+  );
+  assert.equal(
+    changeTemporaryPasswordSchema.safeParse({
+      currentPassword: 'OldTempPass123!',
+      newPassword: 'NewStrongPass123!',
+      confirmPassword: 'NewStrongPass123!',
+    }).success,
+    true
+  );
+  assert.equal(resetEmployeePasswordSchema.safeParse({ autoGenerate: true }).success, true);
+  assert.equal(resetEmployeePasswordSchema.safeParse({ autoGenerate: false, password: '123' }).success, false);
+
+  // Team actions enforce requireAdmin on employee provisioning, editing, password reset, listing, and deletion
+  const teamActions = read('features/team/actions/team.actions.ts');
+  for (const fn of [
+    'createEmployeeAccountAction',
+    'createTeamMemberAction',
+    'updateTeamMemberAction',
+    'resetEmployeePasswordAction',
+    'deleteTeamMemberAction',
+    'listUsersDirectoryAction',
+  ]) {
+    assert.ok(teamActions.includes(fn), `Missing team action ${fn}`);
+  }
+  const adminCheckCount = (teamActions.match(/await requireAdmin\(\)/g) ?? []).length;
+  assert.ok(adminCheckCount >= 6, 'All admin employee management actions must call requireAdmin()');
+
+  // Team service records account lifecycle audit logs without logging plaintext passwords
+  const teamService = read('features/team/services/team.service.ts');
+  for (const event of [
+    'USER_CREATED',
+    'USER_ROLE_CHANGED',
+    'USER_ACTIVATED',
+    'USER_DEACTIVATED',
+    'USER_PASSWORD_RESET',
+    'AUTH_TEMP_PASSWORD_ISSUED',
+  ]) {
+    assert.ok(teamService.includes(event), `Expected audit log event ${event} in team.service.ts`);
+  }
+
+  // RBAC & portal layouts enforce mustChangePassword before workspace access
+  const rbacSrc = read('lib/rbac.ts');
+  assert.ok(rbacSrc.includes('mustChangePassword'));
+  assert.ok(rbacSrc.includes("AUTH_TEMP_PASSWORD_ISSUED"));
+  for (const layoutPath of [
+    'components/layout/DashboardLayout.tsx',
+    'app/dashboard/layout.tsx',
+    'app/hr/layout.tsx',
+    'app/finance/layout.tsx',
+    'app/analytics/layout.tsx',
+    'app/marketing/layout.tsx',
+    'app/admin/drive-management/layout.tsx',
+  ]) {
+    assert.ok(
+      read(layoutPath).includes('ForcePasswordChangeGate'),
+      `${layoutPath} must enforce ForcePasswordChangeGate`
+    );
+  }
 });

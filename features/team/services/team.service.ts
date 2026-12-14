@@ -38,6 +38,7 @@ import type {
 import {
   createTeamMemberSchema,
   deleteTeamMemberOptionsSchema,
+  resetEmployeePasswordSchema,
   teamUserIdSchema,
   updateTeamMemberSchema,
   usersDirectoryQuerySchema,
@@ -52,14 +53,47 @@ import {
   findTeamRoleByIdOrName,
   findTeamUserById,
   findTeamUserIdByEmail,
+  resetTeamUserPasswordRecord,
   runTeamTransaction,
   updateTeamUserRecord,
 } from '../repositories/team.repository';
+
+function isAdminActor(actor: AuthUser): boolean {
+  return Boolean(actor.isAdmin || actor.roleName === 'ADMIN');
+}
+
+function generateStrongTemporaryPassword(length = 14): string {
+  const upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+  const lower = 'abcdefghijkmnopqrstuvwxyz';
+  const digits = '23456789';
+  const symbols = '!@#$%&*';
+  const all = upper + lower + digits + symbols;
+  const pick = (charset: string, byte: number) => charset[byte % charset.length]!;
+  const bytes = randomBytes(Math.max(length, 12) + 8);
+  const chars = [
+    pick(upper, bytes[0]!),
+    pick(lower, bytes[1]!),
+    pick(digits, bytes[2]!),
+    pick(symbols, bytes[3]!),
+  ];
+  for (let i = 4; i < Math.max(length, 12); i++) {
+    chars.push(pick(all, bytes[i]!));
+  }
+  for (let i = chars.length - 1; i > 0; i--) {
+    const j = bytes[i]! % (i + 1);
+    const tmp = chars[i]!;
+    chars[i] = chars[j]!;
+    chars[j] = tmp;
+  }
+  return chars.join('');
+}
 
 export interface CreateTeamMemberInputData {
   name: string;
   email: string;
   password?: string;
+  autoGeneratePassword?: boolean;
+  requirePasswordChange?: boolean;
   roleTitle: string;
   systemRole?: UserRole;
   roleId?: string;
@@ -80,10 +114,17 @@ export interface CreateTeamMemberInputData {
   joiningDate?: string;
 }
 
-export async function createTeamMemberService(
+export async function createEmployeeWithCredentialsService(
   actor: AuthUser,
   input: CreateTeamMemberInputData
-): Promise<ActionResult<TeamMember>> {
+): Promise<ActionResult<{ user: TeamMember; temporaryPassword?: string }>> {
+  if (!isAdminActor(actor)) {
+    return {
+      ok: false,
+      error: 'Forbidden: only Admin users can create employee accounts.',
+    };
+  }
+
   const parsed = createTeamMemberSchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -193,10 +234,14 @@ export async function createTeamMemberService(
     targetRole.isAdmin || targetRole.name === 'ADMIN'
   );
 
-  const initialPassword =
-    data.password && data.password.length >= 6
-      ? data.password
-      : randomBytes(12).toString('base64url');
+  const hasManualPassword = Boolean(data.password && data.password.length >= 6);
+  const useGeneratedPassword = Boolean(data.autoGeneratePassword) || !hasManualPassword;
+  const initialPassword = useGeneratedPassword
+    ? generateStrongTemporaryPassword()
+    : data.password!;
+  const requireTempPasswordChange = useGeneratedPassword
+    ? data.requirePasswordChange !== false
+    : Boolean(data.requirePasswordChange);
 
   const requestedTemplateId = data.onboardingTemplateId?.trim() || null;
   if (requestedTemplateId) {
@@ -266,22 +311,63 @@ export async function createTeamMemberService(
     return createdUser;
   });
 
-  await runAfterResponseSafely('team:createMember:postWrite', () =>
-    recordAuditLog({
-      actor,
-      action: 'USER_CREATED',
-      targetType: 'USER',
-      targetId: created.id,
-      targetLabel: `${created.name} (${created.email})`,
-      metadata: {
-        role: targetRole.name,
-        department: dept.name,
-        loginRole,
-      },
-    })
-  );
+  await runAfterResponseSafely('team:createMember:postWrite', async () => {
+    const audits: Promise<unknown>[] = [
+      recordAuditLog({
+        actor,
+        action: 'USER_CREATED',
+        targetType: 'USER',
+        targetId: created.id,
+        targetLabel: `${created.name} (${created.email})`,
+        metadata: {
+          role: targetRole.name,
+          department: dept.name,
+          loginRole,
+          temporaryPasswordIssued: requireTempPasswordChange,
+        },
+      }),
+    ];
 
-  return { ok: true, data: serializeUser(created) };
+    if (requireTempPasswordChange) {
+      audits.push(
+        recordAuditLog({
+          actor,
+          action: 'AUTH_TEMP_PASSWORD_ISSUED',
+          targetType: 'USER',
+          targetId: created.id,
+          targetLabel: `${created.name} (${created.email})`,
+          metadata: {
+            reason: 'ADMIN_ACCOUNT_CREATED',
+            generated: useGeneratedPassword,
+          },
+        })
+      );
+    }
+
+    await Promise.all(audits);
+  });
+
+  return {
+    ok: true,
+    data: {
+      user: {
+        ...serializeUser(created),
+        mustChangePassword: requireTempPasswordChange,
+      },
+      ...(useGeneratedPassword || requireTempPasswordChange
+        ? { temporaryPassword: initialPassword }
+        : {}),
+    },
+  };
+}
+
+export async function createTeamMemberService(
+  actor: AuthUser,
+  input: CreateTeamMemberInputData
+): Promise<ActionResult<TeamMember>> {
+  const result = await createEmployeeWithCredentialsService(actor, input);
+  if (!result.ok) return result;
+  return { ok: true, data: result.data.user };
 }
 
 export async function updateTeamMemberService(
@@ -291,6 +377,7 @@ export async function updateTeamMemberService(
     name: string;
     email: string;
     password: string;
+    requirePasswordChange: boolean;
     roleTitle: string;
     systemRole: UserRole;
     roleId: string;
@@ -311,6 +398,13 @@ export async function updateTeamMemberService(
     onboardingStatus: OnboardingStatus;
   }>
 ): Promise<ActionResult<TeamMember>> {
+  if (!isAdminActor(actor)) {
+    return {
+      ok: false,
+      error: 'Forbidden: only Admin users can modify employee accounts.',
+    };
+  }
+
   const parsedId = teamUserIdSchema.safeParse(userId);
   const parsedUpdates = updateTeamMemberSchema.safeParse(updates);
   if (!parsedId.success || !parsedUpdates.success) {
@@ -593,8 +687,7 @@ export async function updateTeamMemberService(
       );
     }
 
-    await Promise.all([
-      ...notifications,
+    const audits: Promise<unknown>[] = [
       recordAuditLog({
         actor,
         action: roleChanged
@@ -603,6 +696,8 @@ export async function updateTeamMemberService(
           ? updated.status === 'ACTIVE'
             ? 'USER_ACTIVATED'
             : 'USER_DEACTIVATED'
+          : passwordReset
+          ? 'USER_PASSWORD_RESET'
           : 'USER_UPDATED',
         targetType: 'USER',
         targetId: updated.id,
@@ -611,12 +706,183 @@ export async function updateTeamMemberService(
           ? { previousRole: existing.role.name, newRole: nextRoleName }
           : statusChanged
           ? { previousStatus: existing.status, newStatus: updated.status }
+          : passwordReset
+          ? { reason: 'ADMIN_PASSWORD_RESET', temporary: Boolean(safeUpdates.requirePasswordChange) }
           : {},
       }),
-    ]);
+    ];
+
+    if (passwordReset && (roleChanged || statusChanged)) {
+      audits.push(
+        recordAuditLog({
+          actor,
+          action: 'USER_PASSWORD_RESET',
+          targetType: 'USER',
+          targetId: updated.id,
+          targetLabel: `${updated.name} (${updated.email})`,
+          metadata: {
+            reason: 'ADMIN_PASSWORD_RESET',
+            temporary: Boolean(safeUpdates.requirePasswordChange),
+          },
+        })
+      );
+    }
+
+    if (passwordReset && safeUpdates.requirePasswordChange) {
+      audits.push(
+        recordAuditLog({
+          actor,
+          action: 'AUTH_TEMP_PASSWORD_ISSUED',
+          targetType: 'USER',
+          targetId: updated.id,
+          targetLabel: `${updated.name} (${updated.email})`,
+          metadata: { reason: 'ADMIN_PASSWORD_RESET', generated: false },
+        })
+      );
+    }
+
+    await Promise.all([...notifications, ...audits]);
   });
 
-  return { ok: true, data: serializeUser(updated) };
+  return {
+    ok: true,
+    data: {
+      ...serializeUser(updated),
+      ...(passwordReset && safeUpdates.requirePasswordChange
+        ? { mustChangePassword: true }
+        : {}),
+    },
+  };
+}
+
+export async function resetEmployeePasswordService(
+  actor: AuthUser,
+  userId: string,
+  input: {
+    password?: string;
+    autoGenerate?: boolean;
+    requirePasswordChange?: boolean;
+  }
+): Promise<ActionResult<{ user: TeamMember; temporaryPassword?: string }>> {
+  if (!isAdminActor(actor)) {
+    return {
+      ok: false,
+      error: 'Forbidden: only Admin users can reset employee passwords.',
+    };
+  }
+
+  const parsedId = teamUserIdSchema.safeParse(userId);
+  const parsedBody = resetEmployeePasswordSchema.safeParse(input);
+  if (!parsedId.success || !parsedBody.success) {
+    return {
+      ok: false,
+      error:
+        parsedId.error?.issues[0]?.message ??
+        parsedBody.error?.issues[0]?.message ??
+        'Invalid password reset request.',
+    };
+  }
+
+  const existing = await findTeamUserById(parsedId.data);
+  if (!existing || existing.workspaceId !== actor.workspaceId) {
+    return { ok: false, error: 'Employee account not found.' };
+  }
+  if (existing.deletedAt !== null) {
+    return {
+      ok: false,
+      error: 'Soft-deleted accounts cannot have their password reset until restored.',
+    };
+  }
+
+  const data = parsedBody.data;
+  const useGenerated = Boolean(data.autoGenerate) || !data.password;
+  const nextPassword = useGenerated
+    ? generateStrongTemporaryPassword()
+    : data.password!;
+  const requireTempChange = useGenerated
+    ? data.requirePasswordChange !== false
+    : Boolean(data.requirePasswordChange);
+
+  const updated = await resetTeamUserPasswordRecord(
+    existing.id,
+    hashPassword(nextPassword)
+  );
+  invalidateAuthCache(updated.id);
+
+  await runAfterResponseSafely('team:resetPassword:postWrite', async () => {
+    const audits: Promise<unknown>[] = [
+      NotificationDispatcherService.dispatch({
+        workspaceId: actor.workspaceId,
+        recipientIds: [updated.id],
+        actorId: actor.id,
+        category: 'SECURITY',
+        eventType: 'SECURITY_USER_ROLE_OR_STATUS_CHANGED',
+        severity: 'WARNING',
+        title: 'Account password reset by Admin',
+        message: `${actor.name} reset your workspace password.${requireTempChange ? ' You will be prompted to choose a new password on your next sign-in.' : ''}`,
+        link: '/dashboard/profile',
+        targetId: updated.id,
+        targetType: 'user_security',
+        excludeActor: false,
+      }),
+      recordAuditLog({
+        actor,
+        action: 'USER_PASSWORD_RESET',
+        targetType: 'USER',
+        targetId: updated.id,
+        targetLabel: `${updated.name} (${updated.email})`,
+        metadata: {
+          generated: useGenerated,
+          requirePasswordChange: requireTempChange,
+          sessionRevoked: true,
+        },
+      }),
+    ];
+
+    if (requireTempChange) {
+      audits.push(
+        recordAuditLog({
+          actor,
+          action: 'AUTH_TEMP_PASSWORD_ISSUED',
+          targetType: 'USER',
+          targetId: updated.id,
+          targetLabel: `${updated.name} (${updated.email})`,
+          metadata: {
+            reason: 'ADMIN_PASSWORD_RESET',
+            generated: useGenerated,
+          },
+        })
+      );
+    } else {
+      audits.push(
+        recordAuditLog({
+          actor,
+          action: 'AUTH_TEMP_PASSWORD_CHANGED',
+          targetType: 'USER',
+          targetId: updated.id,
+          targetLabel: `${updated.name} (${updated.email})`,
+          metadata: {
+            reason: 'ADMIN_NON_TEMP_PASSWORD_RESET',
+          },
+        })
+      );
+    }
+
+    await Promise.all(audits);
+  });
+
+  return {
+    ok: true,
+    data: {
+      user: {
+        ...serializeUser(updated),
+        mustChangePassword: requireTempChange,
+      },
+      ...(useGenerated || requireTempChange
+        ? { temporaryPassword: nextPassword }
+        : {}),
+    },
+  };
 }
 
 export async function getUserByIdService(
@@ -655,6 +921,12 @@ export async function deleteTeamMemberService(
     acknowledgeOutstanding?: boolean;
   }
 ): Promise<ActionResult> {
+  if (!isAdminActor(actor)) {
+    return {
+      ok: false,
+      error: 'Forbidden: only Admin users can deactivate or delete accounts.',
+    };
+  }
   const parsedId = teamUserIdSchema.safeParse(userId);
   const parsedOpts = deleteTeamMemberOptionsSchema.safeParse(options);
   if (!parsedId.success || !parsedOpts.success) {
@@ -689,6 +961,12 @@ export async function listUsersDirectoryService(
     pageSize?: number;
   }
 ): Promise<ActionResult<PaginatedResult<HrEmployeeDTO>>> {
+  if (!isAdminActor(actor)) {
+    return {
+      ok: false,
+      error: 'Forbidden: only Admin users can access the user management directory.',
+    };
+  }
   const parsed = usersDirectoryQuerySchema.safeParse(input);
   if (!parsed.success) {
     return {
@@ -717,6 +995,12 @@ export async function getUserLifecycleDependenciesService(
   actor: AuthUser,
   userId: string
 ): Promise<ActionResult<HrEmployeeDependencySummaryDTO>> {
+  if (!isAdminActor(actor)) {
+    return {
+      ok: false,
+      error: 'Forbidden: only Admin users can inspect account lifecycle dependencies.',
+    };
+  }
   const parsedId = teamUserIdSchema.safeParse(userId);
   if (!parsedId.success) {
     return { ok: false, error: 'Invalid user ID.' };

@@ -102,6 +102,15 @@ export async function updateMyProfileService(
     if (!existing || !verifyPassword(safeInput.currentPassword, existing.passwordHash)) {
       return { ok: false, error: 'Current password is incorrect.' };
     }
+    if (
+      user.mustChangePassword &&
+      verifyPassword(safeInput.newPassword, existing.passwordHash)
+    ) {
+      return {
+        ok: false,
+        error: 'New password must be different from your temporary password.',
+      };
+    }
     nextPasswordHash = hashPassword(safeInput.newPassword);
   }
 
@@ -127,15 +136,25 @@ export async function updateMyProfileService(
     await setAuthSessionCookie(nextToken);
   }
 
-  await runAfterResponseSafely('profile:update:postWrite', () =>
-    recordAuditLog({
+  await runAfterResponseSafely('profile:update:postWrite', async () => {
+    await recordAuditLog({
       actor: user,
       action: 'PROFILE_UPDATED',
       targetType: 'USER',
       targetId: updated.id,
       targetLabel: updated.name,
-    })
-  );
+    });
+    if (nextPasswordHash && user.mustChangePassword) {
+      await recordAuditLog({
+        actor: user,
+        action: 'AUTH_TEMP_PASSWORD_CHANGED',
+        targetType: 'USER',
+        targetId: updated.id,
+        targetLabel: `${updated.name} (${updated.email})`,
+        metadata: { completedFirstLoginReset: true },
+      });
+    }
+  });
 
   return { ok: true, data: serializeUser(updated) };
 }

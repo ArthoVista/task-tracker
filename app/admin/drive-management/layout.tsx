@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import { ArrowLeft, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { DrivePortalLayout } from '@/features/drive-management';
+import { ForcePasswordChangeGate } from '@/features/auth/components/ForcePasswordChangeGate';
 import { resolveOptionalDrivePortalContextForCurrentUser } from '@/features/drive-management/lib/authorization';
 
 async function DrivePortalLayoutGuard({
@@ -15,6 +16,10 @@ async function DrivePortalLayoutGuard({
 
   if (!user) {
     redirect('/login?next=/admin/drive-management');
+  }
+
+  if (user.mustChangePassword) {
+    return <ForcePasswordChangeGate userName={user.name} userEmail={user.email} />;
   }
 
   if (!context) {

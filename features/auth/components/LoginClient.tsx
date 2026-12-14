@@ -2,22 +2,15 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Image from 'next/image';
-import { ArrowRight, Mail, UserPlus } from 'lucide-react';
+import { ArrowRight, Mail } from 'lucide-react';
 import { useWorkspace } from '@/features/providers';
 import { ToastContainer } from '@/components/common/ToastContainer';
 import {
   getAuthStatusAction,
-  registerDepartmentUserAction,
-  registerFirstAdminAction,
   type AuthSessionStatus,
 } from '@/features/auth/actions/auth.actions';
 import type { LoginRole } from '@/types';
-import { cn } from '@/lib/utils';
-import { AUTH_MIN_PASSWORD_LENGTH } from '../schemas/login.schema';
-import {
-  LOGIN_ROLE_CATALOG,
-  sanitizePostLoginRedirect,
-} from '../utils/auth.utils';
+import { sanitizePostLoginRedirect } from '../utils/auth.utils';
 import { PasswordField } from './PasswordField';
 import { RoleSelector } from './RoleSelector';
 
@@ -32,25 +25,15 @@ export function LoginClient({
 }: {
   initialStatus?: AuthSessionStatus;
 } = {}) {
-  const {
-    authReady,
-    isAuthenticated,
-    loginWithCredentials,
-    pushToast,
-  } = useWorkspace();
+  const { authReady, isAuthenticated, loginWithCredentials } = useWorkspace();
 
   const [selectedRole, setSelectedRole] = useState<LoginRole>('Admin');
-  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [name, setName] = useState('');
-  const [roleTitle, setRoleTitle] = useState('Workspace Administrator');
-  const [departmentTitle, setDepartmentTitle] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
-  const [successMessage, setSuccessMessage] = useState('');
-  const [setupMode, setSetupMode] = useState(() =>
-    Boolean(initialStatus && initialStatus.dbReady && !initialStatus.hasAnyUsers)
+  const [hasAnyUsers, setHasAnyUsers] = useState(() =>
+    initialStatus ? initialStatus.hasAnyUsers : true
   );
   const [dbError, setDbError] = useState(() => initialStatus?.dbError ?? '');
   const didRedirectRef = useRef(false);
@@ -62,10 +45,6 @@ export function LoginClient({
     // sent cleanly and avoids stale Client Router / Segment Cache bounces.
     window.location.replace(getSafeNextPath());
   }, []);
-
-  const supportsSelfSignUp = selectedRole !== 'Admin';
-  const isDepartmentSignUp =
-    !setupMode && supportsSelfSignUp && authMode === 'signup';
 
   useEffect(() => {
     if (authReady && isAuthenticated) {
@@ -85,13 +64,9 @@ export function LoginClient({
           setDbError(status.dbError);
         } else {
           setDbError('');
+          setHasAnyUsers(status.hasAnyUsers);
           if (status.authenticated) {
             window.location.replace(nextPath);
-            return;
-          }
-          if (!status.hasAnyUsers) {
-            setSetupMode(true);
-            setSelectedRole('Admin');
           }
         }
       })
@@ -103,11 +78,7 @@ export function LoginClient({
 
   const handleSelectRole = useCallback((role: LoginRole) => {
     setSelectedRole(role);
-    if (role === 'Admin') {
-      setAuthMode('signin');
-    }
     setError('');
-    setSuccessMessage('');
   }, []);
 
   const handlePasswordChange = useCallback((value: string) => {
@@ -120,56 +91,9 @@ export function LoginClient({
     if (submitting || dbError) return;
 
     setError('');
-    setSuccessMessage('');
     setSubmitting(true);
 
     try {
-      if (setupMode) {
-        const res = await registerFirstAdminAction({
-          name,
-          email,
-          password,
-          roleTitle,
-        });
-        if (!res.ok) {
-          setError(res.error);
-          return;
-        }
-        didRedirectRef.current = true;
-        window.location.replace(getSafeNextPath());
-        return;
-      }
-
-      if (isDepartmentSignUp) {
-        const res = await registerDepartmentUserAction({
-          name,
-          email,
-          password,
-          loginRole: selectedRole,
-          roleTitle: departmentTitle,
-        });
-        if (!res.ok) {
-          setError(res.error);
-          return;
-        }
-
-        const registeredEmail = res.data.user.email;
-        setEmail(registeredEmail);
-        setPassword('');
-        setName('');
-        setDepartmentTitle('');
-        setAuthMode('signin');
-        setSuccessMessage(
-          `Account registered for ${registeredEmail}. Sign in below using your ${selectedRole} credentials.`
-        );
-        pushToast({
-          title: `${selectedRole} account created`,
-          description: `You can now sign in as ${registeredEmail}.`,
-          variant: 'success',
-        });
-        return;
-      }
-
       const res = await loginWithCredentials(email, password, selectedRole);
       if (!res.ok) {
         setError(res.error ?? 'Invalid login credentials.');
@@ -180,11 +104,6 @@ export function LoginClient({
       setSubmitting(false);
     }
   };
-
-  const activeRoleMeta = LOGIN_ROLE_CATALOG.find(
-    (r) => r.role === selectedRole
-  );
-  const isNewPassword = setupMode || isDepartmentSignUp;
 
   return (
     <div className="min-h-dvh bg-[#F8F9FB] flex flex-col items-center justify-center px-3 py-8 sm:px-4 sm:py-10">
@@ -202,18 +121,10 @@ export function LoginClient({
             />
           </div>
           <h1 className="text-lg font-semibold tracking-tight text-slate-900">
-            {setupMode
-              ? 'Set up ArthoVista Admin'
-              : isDepartmentSignUp
-                ? `Sign up for ${selectedRole}`
-                : 'Sign in to ArthoVista'}
+            Sign in to ArthoVista
           </h1>
           <p className="mt-1 text-xs text-slate-500">
-            {setupMode
-              ? 'No workspace accounts found yet. Create the initial Administrator account.'
-              : isDepartmentSignUp
-                ? `Register your ${selectedRole} workspace account first, then sign in with your credentials.`
-                : 'Select your role and enter your workspace credentials'}
+            Select your role and enter your workspace credentials
           </p>
         </div>
 
@@ -236,66 +147,22 @@ export function LoginClient({
             </div>
           )}
 
+          {!dbError && !hasAnyUsers && (
+            <div
+              role="status"
+              className="mb-4 rounded-[10px] border border-amber-200 bg-amber-50 px-3 py-2.5 text-[11px] text-amber-800"
+            >
+              No workspace administrator account has been provisioned yet. Run{' '}
+              <code className="font-mono">npm run db:seed</code> to initialize
+              the Admin login.
+            </div>
+          )}
+
           <form onSubmit={handleSubmit} className="space-y-4">
-            {!setupMode && (
-              <RoleSelector
-                selectedRole={selectedRole}
-                onSelectRole={handleSelectRole}
-              />
-            )}
-
-            {!setupMode && supportsSelfSignUp && (
-              <div
-                role="tablist"
-                aria-label={`${selectedRole} authentication mode`}
-                className="grid grid-cols-2 gap-1 rounded-[10px] border border-slate-200 bg-slate-50 p-1"
-              >
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === 'signin'}
-                  onClick={() => {
-                    setAuthMode('signin');
-                    setError('');
-                  }}
-                  className={cn(
-                    'rounded-lg py-1.5 text-xs font-medium transition-all',
-                    authMode === 'signin'
-                      ? 'bg-white text-slate-900 shadow-xs ring-1 ring-slate-200/80'
-                      : 'text-slate-500 hover:text-slate-800'
-                  )}
-                >
-                  Sign In
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={authMode === 'signup'}
-                  onClick={() => {
-                    setAuthMode('signup');
-                    setError('');
-                    setSuccessMessage('');
-                  }}
-                  className={cn(
-                    'rounded-lg py-1.5 text-xs font-medium transition-all',
-                    authMode === 'signup'
-                      ? 'bg-white text-[#5249C9] shadow-xs ring-1 ring-slate-200/80'
-                      : 'text-slate-500 hover:text-slate-800'
-                  )}
-                >
-                  Sign Up
-                </button>
-              </div>
-            )}
-
-            {successMessage && (
-              <div
-                role="status"
-                className="rounded-[10px] border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-800"
-              >
-                {successMessage}
-              </div>
-            )}
+            <RoleSelector
+              selectedRole={selectedRole}
+              onSelectRole={handleSelectRole}
+            />
 
             {error && (
               <div
@@ -304,106 +171,6 @@ export function LoginClient({
               >
                 {error}
               </div>
-            )}
-
-            {setupMode && (
-              <>
-                <div>
-                  <label
-                    htmlFor="setup-name"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Full Name
-                  </label>
-                  <input
-                    id="setup-name"
-                    name="name"
-                    type="text"
-                    autoComplete="name"
-                    required
-                    value={name}
-                    onChange={(e) => {
-                      setName(e.target.value);
-                      setError('');
-                    }}
-                    placeholder="e.g., Lalit Chaudhary"
-                    className="h-10 w-full rounded-[10px] border border-slate-200 px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#635BDB] focus:outline-none focus:ring-2 focus:ring-[#635BDB]/15"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="setup-title"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Role Title
-                  </label>
-                  <input
-                    id="setup-title"
-                    name="organization-title"
-                    type="text"
-                    required
-                    value={roleTitle}
-                    onChange={(e) => setRoleTitle(e.target.value)}
-                    placeholder="Workspace Administrator"
-                    className="h-10 w-full rounded-[10px] border border-slate-200 px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#635BDB] focus:outline-none focus:ring-2 focus:ring-[#635BDB]/15"
-                  />
-                </div>
-              </>
-            )}
-
-            {isDepartmentSignUp && (
-              <>
-                <div>
-                  <label
-                    htmlFor="signup-name"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Full Name
-                  </label>
-                  <input
-                    id="signup-name"
-                    name="name"
-                    type="text"
-                    autoComplete="name"
-                    enterKeyHint="next"
-                    required
-                    minLength={2}
-                    value={name}
-                    onChange={(e) => {
-                      setName(e.target.value);
-                      setError('');
-                    }}
-                    placeholder={
-                      selectedRole === 'IT'
-                        ? 'e.g., Aman Verma'
-                        : 'e.g., Priya Nair'
-                    }
-                    className="h-10 w-full rounded-[10px] border border-slate-200 px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#635BDB] focus:outline-none focus:ring-2 focus:ring-[#635BDB]/15"
-                  />
-                </div>
-                <div>
-                  <label
-                    htmlFor="signup-title"
-                    className="block text-xs font-medium text-slate-700 mb-1.5"
-                  >
-                    Job Title{' '}
-                    <span className="text-slate-400 font-normal">(optional)</span>
-                  </label>
-                  <input
-                    id="signup-title"
-                    name="organization-title"
-                    type="text"
-                    autoComplete="organization-title"
-                    enterKeyHint="next"
-                    value={departmentTitle}
-                    onChange={(e) => setDepartmentTitle(e.target.value)}
-                    placeholder={
-                      activeRoleMeta?.titlePlaceholder ?? 'e.g., Team Specialist'
-                    }
-                    className="h-10 w-full rounded-[10px] border border-slate-200 px-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-[#635BDB] focus:outline-none focus:ring-2 focus:ring-[#635BDB]/15"
-                  />
-                </div>
-              </>
             )}
 
             <div>
@@ -437,17 +204,12 @@ export function LoginClient({
             </div>
 
             <PasswordField
-              id={isNewPassword ? 'new-password' : 'login-password'}
-              name={isNewPassword ? 'new-password' : 'password'}
+              id="login-password"
+              name="password"
               value={password}
               onChange={handlePasswordChange}
-              autoComplete={isNewPassword ? 'new-password' : 'current-password'}
-              minLength={isNewPassword ? AUTH_MIN_PASSWORD_LENGTH : undefined}
-              placeholder={
-                isNewPassword
-                  ? `Create a password (min ${AUTH_MIN_PASSWORD_LENGTH} characters)`
-                  : 'Enter password'
-              }
+              autoComplete="current-password"
+              placeholder="Enter password"
             />
 
             <button
@@ -455,60 +217,9 @@ export function LoginClient({
               disabled={submitting || Boolean(dbError)}
               className="mt-1 inline-flex h-10 w-full items-center justify-center gap-2 rounded-[10px] bg-[#635BDB] px-4 text-sm font-medium text-white transition-colors hover:bg-[#5249C9] disabled:opacity-60"
             >
-              {setupMode ? (
-                <>
-                  <UserPlus className="h-4 w-4" />
-                  {submitting ? 'Creating Admin...' : 'Create Admin Account'}
-                </>
-              ) : isDepartmentSignUp ? (
-                <>
-                  <UserPlus className="h-4 w-4" />
-                  {submitting
-                    ? `Creating ${selectedRole} account...`
-                    : `Create ${selectedRole} account`}
-                </>
-              ) : (
-                <>
-                  {submitting ? 'Signing in...' : `Sign in as ${selectedRole}`}
-                  <ArrowRight className="h-4 w-4" />
-                </>
-              )}
+              {submitting ? 'Signing in...' : `Sign in as ${selectedRole}`}
+              <ArrowRight className="h-4 w-4" />
             </button>
-
-            {!setupMode && supportsSelfSignUp && (
-              <p className="pt-1 text-center text-[11px] text-slate-500">
-                {authMode === 'signin' ? (
-                  <>
-                    New to {selectedRole}?{' '}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode('signup');
-                        setError('');
-                        setSuccessMessage('');
-                      }}
-                      className="font-medium text-[#5249C9] hover:underline"
-                    >
-                      Sign up with your credentials
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    Already registered in {selectedRole}?{' '}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setAuthMode('signin');
-                        setError('');
-                      }}
-                      className="font-medium text-[#5249C9] hover:underline"
-                    >
-                      Sign in instead
-                    </button>
-                  </>
-                )}
-              </p>
-            )}
           </form>
         </div>
       </div>

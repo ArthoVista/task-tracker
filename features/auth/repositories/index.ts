@@ -3,11 +3,13 @@ export {
   createWorkspaceUser,
   findDepartmentByName,
   findRoleIdByName,
+  findUserAuthPasswordRecordById,
   findUserForLoginByEmail,
   findUserWithScopesForLoginByEmail,
   findUserIdByEmail,
   hasAnyWorkspaceUsers,
   runSerializableAuthTransaction,
+  updateUserPasswordWithTokenBump,
   type AuthDbClient,
   type AuthLoginUserRow,
 } from './auth.repository';

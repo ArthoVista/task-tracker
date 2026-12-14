@@ -2,6 +2,7 @@ import React, { Suspense } from 'react';
 import { redirect } from 'next/navigation';
 import { DashboardLayout } from '@/components/layout/DashboardLayout';
 import { WorkspaceProvider } from '@/features/providers';
+import { ForcePasswordChangeGate } from '@/features/auth/components/ForcePasswordChangeGate';
 import { getAuthenticatedUser } from '@/lib/rbac';
 import { loadHrWorkspaceReferenceBundle } from '@/lib/workspace-loader';
 
@@ -15,6 +16,10 @@ async function AdminDashboardShellGuard({
   const user = await getAuthenticatedUser();
   if (!user) {
     redirect(`/login?next=${encodeURIComponent(nextPath)}`);
+  }
+
+  if (user.mustChangePassword) {
+    return <ForcePasswordChangeGate userName={user.name} userEmail={user.email} />;
   }
 
   const refBundle = await loadHrWorkspaceReferenceBundle(user);

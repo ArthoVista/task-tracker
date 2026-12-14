@@ -3,7 +3,9 @@ export {
   AUTH_MIN_PASSWORD_LENGTH,
   authEmailSchema,
   authRoleSchema,
+  changeTemporaryPasswordSchema,
   loginInputSchema,
+  type ChangeTemporaryPasswordInput,
   type LoginInput,
 } from './login.schema';
 export {

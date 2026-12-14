@@ -3,8 +3,11 @@
 import React, { useCallback, useDeferredValue, useEffect, useState } from 'react';
 import dynamic from 'next/dynamic';
 import {
+  Check,
+  Copy,
   Edit3,
   Eye,
+  KeyRound,
   Plus,
   Power,
   ShieldAlert,
@@ -20,6 +23,7 @@ import { UserAvatar } from '@/components/common/UserAvatar';
 import { RoleBadge } from '@/components/common/RoleBadge';
 import { EmptyState } from '@/components/common/EmptyState';
 import { AccessDenied } from '@/components/common/AccessDenied';
+import { Modal } from '@/components/common/Modal';
 import { OverlayLoadingFallback } from '@/components/common/LazyFallback';
 import {
   getUserLifecycleDependenciesAction,
@@ -31,7 +35,7 @@ import type {
 } from '@/features/hr/types';
 import type { EmploymentType, TeamMember } from '@/types';
 import { formatRoleLabel } from '@/lib/auth-client';
-import { cn } from '@/lib/utils';
+import { cn, formatShortDate } from '@/lib/utils';
 
 const UserFormModal = dynamic(
   () => import('./UserFormModal').then((m) => m.UserFormModal),
@@ -81,6 +85,7 @@ function mapEmployeeToTeamMember(
     initials: row.initials,
     location: row.location,
     joinedDate: row.joinedDate,
+    createdAt: row.createdAt,
     bio: row.bio,
     permissions: fallbackMember?.permissions,
   };
@@ -96,6 +101,7 @@ export function UsersClient() {
     currentMember,
     updateUser,
     deleteUser,
+    resetEmployeePassword,
   } = useWorkspace();
 
   const [search, setSearch] = useState('');
@@ -129,15 +135,23 @@ export function UsersClient() {
   const [acknowledgeOutstanding, setAcknowledgeOutstanding] = useState(false);
   const [lifecycleBusy, setLifecycleBusy] = useState(false);
 
+  const [userToResetPassword, setUserToResetPassword] =
+    useState<HrEmployeeDTO | null>(null);
+  const [resetAutoGenerate, setResetAutoGenerate] = useState(true);
+  const [resetManualPassword, setResetManualPassword] = useState('');
+  const [resetRequireChange, setResetRequireChange] = useState(true);
+  const [resetBusy, setResetBusy] = useState(false);
+  const [resetError, setResetError] = useState('');
+  const [resetResultPassword, setResetResultPassword] = useState<string | null>(
+    null
+  );
+  const [copiedReset, setCopiedReset] = useState(false);
+
   const isAdminActor = Boolean(
     currentMember?.isAdminRole || currentMember?.systemRole === 'ADMIN'
   );
 
-  const canAccessPage =
-    permissions.canCreateUsers ||
-    permissions.canEditUsers ||
-    permissions.canManageRoles ||
-    permissions.canDeleteUsers;
+  const canAccessPage = isAdminActor;
 
   const loadDirectory = useCallback(async () => {
     if (!canAccessPage) return;
@@ -274,6 +288,44 @@ export function UsersClient() {
     }
   };
 
+  const closeResetModal = () => {
+    setUserToResetPassword(null);
+    setResetAutoGenerate(true);
+    setResetManualPassword('');
+    setResetRequireChange(true);
+    setResetError('');
+    setResetResultPassword(null);
+    setCopiedReset(false);
+  };
+
+  const handleConfirmPasswordReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!userToResetPassword || resetBusy) return;
+    if (!resetAutoGenerate && resetManualPassword.trim().length < 6) {
+      setResetError('New password must be at least 6 characters.');
+      return;
+    }
+
+    setResetError('');
+    setResetBusy(true);
+    const res = await resetEmployeePassword(userToResetPassword.id, {
+      ...(resetAutoGenerate
+        ? { autoGenerate: true, requirePasswordChange: resetRequireChange }
+        : {
+            password: resetManualPassword.trim(),
+            requirePasswordChange: resetRequireChange,
+          }),
+    });
+    setResetBusy(false);
+    if (!res) return;
+
+    if (res.temporaryPassword) {
+      setResetResultPassword(res.temporaryPassword);
+    } else {
+      closeResetModal();
+    }
+  };
+
   const columns: ColumnDef<HrEmployeeDTO>[] = [
     {
       key: 'name',
@@ -388,6 +440,17 @@ export function UsersClient() {
       },
     },
     {
+      key: 'createdAt',
+      header: 'Created',
+      render: (row) => (
+        <span className="text-xs text-slate-500 tabular-nums">
+          {row.createdAt
+            ? formatShortDate(row.createdAt.slice(0, 10))
+            : formatShortDate(row.joinedDate)}
+        </span>
+      ),
+    },
+    {
       key: 'actions',
       header: 'Actions',
       headerClassName: 'text-right',
@@ -424,6 +487,22 @@ export function UsersClient() {
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-900"
                 >
                   <Edit3 className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUserToResetPassword(row);
+                    setResetAutoGenerate(true);
+                    setResetManualPassword('');
+                    setResetRequireChange(true);
+                    setResetError('');
+                    setResetResultPassword(null);
+                  }}
+                  title="Reset password"
+                  aria-label={`Reset password for ${row.name}`}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-[#635BDB]"
+                >
+                  <KeyRound className="h-3.5 w-3.5" />
                 </button>
                 <button
                   type="button"
@@ -524,7 +603,7 @@ export function UsersClient() {
               className="inline-flex h-9 items-center gap-1.5 rounded-[10px] bg-[#635BDB] px-3.5 text-xs font-medium text-white hover:bg-[#5249C9]"
             >
               <Plus className="h-3.5 w-3.5" />
-              Create User
+              Create Employee
             </button>
           ) : undefined
         }
@@ -671,6 +750,160 @@ export function UsersClient() {
             setFormOpen(true);
           }}
         />
+      )}
+
+      {userToResetPassword && (
+        <Modal
+          open={Boolean(userToResetPassword)}
+          onClose={closeResetModal}
+          title={
+            resetResultPassword
+              ? `Temporary Password Issued — ${userToResetPassword.name}`
+              : `Reset Password — ${userToResetPassword.name}`
+          }
+          subtitle={
+            resetResultPassword
+              ? 'Share this temporary password securely. Existing sessions for this user have been signed out.'
+              : `${userToResetPassword.email} · Active sessions will be invalidated immediately.`
+          }
+          maxWidth="480px"
+          footer={
+            resetResultPassword ? (
+              <button
+                type="button"
+                onClick={closeResetModal}
+                className="h-9 rounded-[10px] bg-[#635BDB] px-5 text-xs font-medium text-white hover:bg-[#5249C9]"
+              >
+                Done
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={closeResetModal}
+                  className="h-9 rounded-[10px] border border-slate-200 bg-white px-4 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  form="admin-reset-password-form"
+                  disabled={resetBusy}
+                  className="h-9 rounded-[10px] bg-[#635BDB] px-4 text-xs font-medium text-white hover:bg-[#5249C9] disabled:opacity-60"
+                >
+                  {resetBusy ? 'Resetting...' : 'Reset Password'}
+                </button>
+              </>
+            )
+          }
+        >
+          {resetResultPassword ? (
+            <div className="space-y-3">
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+                Shown only once. Copy and send securely to {userToResetPassword.email}.
+              </div>
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3.5 py-2.5">
+                <span className="font-mono text-xs font-semibold text-slate-900 select-all">
+                  {resetResultPassword}
+                </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(resetResultPassword);
+                      setCopiedReset(true);
+                      setTimeout(() => setCopiedReset(false), 2000);
+                    } catch {
+                      // Clipboard unavailable
+                    }
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  {copiedReset ? (
+                    <>
+                      <Check className="h-3 w-3 text-emerald-600" /> Copied
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3 w-3" /> Copy
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <form
+              id="admin-reset-password-form"
+              onSubmit={handleConfirmPasswordReset}
+              className="space-y-3.5"
+            >
+              {resetError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {resetError}
+                </div>
+              )}
+
+              <div className="inline-flex rounded-lg border border-slate-200 bg-slate-50 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetAutoGenerate(true);
+                    setResetRequireChange(true);
+                  }}
+                  className={`rounded-md px-3 py-1.5 font-medium ${
+                    resetAutoGenerate
+                      ? 'bg-[#635BDB] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Generate Temporary
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setResetAutoGenerate(false)}
+                  className={`rounded-md px-3 py-1.5 font-medium ${
+                    !resetAutoGenerate
+                      ? 'bg-[#635BDB] text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Set Manually
+                </button>
+              </div>
+
+              {!resetAutoGenerate && (
+                <div>
+                  <label
+                    htmlFor="admin-reset-manual-password"
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    New Password <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="admin-reset-manual-password"
+                    type="password"
+                    required
+                    minLength={6}
+                    value={resetManualPassword}
+                    onChange={(e) => setResetManualPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="h-9 w-full rounded-[10px] border border-slate-200 px-3 text-sm text-slate-900 focus:border-[#635BDB] focus:outline-none"
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={resetRequireChange}
+                  onChange={(e) => setResetRequireChange(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded border-slate-300 text-[#635BDB]"
+                />
+                <span>Require employee to change password on next sign-in</span>
+              </label>
+            </form>
+          )}
+        </Modal>
       )}
 
       {(userToDeactivate || userToDelete) && (

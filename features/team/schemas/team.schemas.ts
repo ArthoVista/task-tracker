@@ -10,6 +10,8 @@ export const createTeamMemberSchema = z.object({
   name: z.string().trim().min(1, 'Name is required.').max(120),
   email: z.string().trim().email('Valid email is required.').max(200),
   password: z.string().min(6).max(500).optional(),
+  autoGeneratePassword: z.boolean().optional(),
+  requirePasswordChange: z.boolean().optional(),
   roleTitle: z.string().trim().min(1, 'Role title is required.').max(120),
   systemRole: z.string().trim().max(80).optional(),
   roleId: z.string().trim().max(80).optional(),
@@ -58,6 +60,7 @@ export const updateTeamMemberSchema = z.object({
       message: 'Password must be at least 6 characters.',
     })
     .optional(),
+  requirePasswordChange: z.boolean().optional(),
   roleTitle: z.string().trim().min(1).max(120).optional(),
   systemRole: z.string().trim().max(80).optional(),
   roleId: z.string().trim().max(80).optional(),
@@ -97,6 +100,20 @@ export const updateTeamMemberSchema = z.object({
     .regex(/^\d{4}-\d{2}-\d{2}$/, 'Joining date must use YYYY-MM-DD format.')
     .optional(),
 });
+
+export const resetEmployeePasswordSchema = z
+  .object({
+    password: z.string().max(500).optional(),
+    autoGenerate: z.boolean().optional(),
+    requirePasswordChange: z.boolean().optional(),
+  })
+  .refine(
+    (v) =>
+      Boolean(v.autoGenerate) || Boolean(v.password && v.password.length >= 6),
+    {
+      message: 'Password must be at least 6 characters unless auto-generated.',
+    }
+  );
 
 export const deleteTeamMemberOptionsSchema = z
   .object({
