@@ -28,7 +28,16 @@ import {
   selfEnrollFirstTimeSchema,
   upsertCompanyEventSchema,
 } from '../schemas';
-import { HRMS_DEFAULT_POLICY } from '../config';
+import {
+  HRMS_ATTENDANCE_START_DATE_KEY,
+  HRMS_DEFAULT_POLICY,
+} from '../config';
+import {
+  computeCheckoutMetrics,
+  countWorkingDaysInMonth,
+  evaluateCheckInLateness,
+  parseIstDateTime,
+} from '../utils/dateTime';
 
 const HRMS_ROOT = path.resolve(process.cwd(), 'features/hr/hrms');
 
@@ -406,4 +415,116 @@ test('First-time face self-registration schema & 100m ArthoVista HQ geofence def
     }).success,
     true
   );
+});
+
+test('10:00-18:15 shift, 10m grace (10:10 AM), and post-10:10 late check-in => HALF_DAY rule hold', () => {
+  assert.equal(HRMS_DEFAULT_POLICY.shiftStartTime, '10:00');
+  assert.equal(HRMS_DEFAULT_POLICY.shiftEndTime, '18:15');
+  assert.equal(HRMS_DEFAULT_POLICY.lateGraceMinutes, 10);
+  assert.equal(HRMS_DEFAULT_POLICY.requiredDailyHours, 8.25);
+
+  // 10:10 AM exact boundary -> not late (PRESENT)
+  const onGrace = evaluateCheckInLateness({
+    checkInTime: parseIstDateTime('2026-12-17', '10:10'),
+    dateKey: '2026-12-17',
+    shiftStartTime: HRMS_DEFAULT_POLICY.shiftStartTime,
+    lateGraceMinutes: HRMS_DEFAULT_POLICY.lateGraceMinutes,
+    timezone: HRMS_DEFAULT_POLICY.timezone,
+  });
+  assert.equal(onGrace.isLate, false);
+  assert.equal(onGrace.lateByMinutes, 0);
+
+  // 10:10 AM check-in + 18:15 check-out (8.08h >= 8.00h fullDayMin) -> PRESENT, 0 overtime
+  const onTimeOut = computeCheckoutMetrics({
+    checkInTime: parseIstDateTime('2026-12-17', '10:10'),
+    checkOutTime: parseIstDateTime('2026-12-17', '18:15'),
+    wasLate: onGrace.isLate,
+    requiredDailyHours: HRMS_DEFAULT_POLICY.requiredDailyHours,
+    halfDayHoursThreshold: HRMS_DEFAULT_POLICY.halfDayHoursThreshold,
+    lateAsHalfDay: true,
+  });
+  assert.equal(onTimeOut.status, 'PRESENT');
+  assert.equal(onTimeOut.overtimeHours, 0);
+
+  // 10:11 AM (after 10m grace) -> late -> HALF_DAY even if full 8+ hours worked until 18:15
+  const afterGrace = evaluateCheckInLateness({
+    checkInTime: parseIstDateTime('2026-12-17', '10:11'),
+    dateKey: '2026-12-17',
+    shiftStartTime: HRMS_DEFAULT_POLICY.shiftStartTime,
+    lateGraceMinutes: HRMS_DEFAULT_POLICY.lateGraceMinutes,
+    timezone: HRMS_DEFAULT_POLICY.timezone,
+  });
+  assert.equal(afterGrace.isLate, true);
+  assert.equal(afterGrace.lateByMinutes, 1);
+
+  const lateCheckout = computeCheckoutMetrics({
+    checkInTime: parseIstDateTime('2026-12-17', '10:11'),
+    checkOutTime: parseIstDateTime('2026-12-17', '18:15'),
+    wasLate: afterGrace.isLate,
+    requiredDailyHours: HRMS_DEFAULT_POLICY.requiredDailyHours,
+    halfDayHoursThreshold: HRMS_DEFAULT_POLICY.halfDayHoursThreshold,
+    lateAsHalfDay: true,
+  });
+  assert.equal(lateCheckout.status, 'HALF_DAY');
+
+  // 10:11 AM check-in + < 4h worked -> ABSENT
+  const lateShortCheckout = computeCheckoutMetrics({
+    checkInTime: parseIstDateTime('2026-12-17', '10:11'),
+    checkOutTime: parseIstDateTime('2026-12-17', '13:00'),
+    wasLate: afterGrace.isLate,
+    requiredDailyHours: HRMS_DEFAULT_POLICY.requiredDailyHours,
+    halfDayHoursThreshold: HRMS_DEFAULT_POLICY.halfDayHoursThreshold,
+    lateAsHalfDay: true,
+  });
+  assert.equal(lateShortCheckout.status, 'ABSENT');
+});
+
+test('HRMS go-live working-days baseline starts 2026-12-17 (0 on Dec 16, 1 on Dec 17)', () => {
+  assert.equal(HRMS_ATTENDANCE_START_DATE_KEY, '2026-12-17');
+  const holidays = new Set<string>();
+
+  const dec16Mtd = countWorkingDaysInMonth({
+    monthKey: '2026-12',
+    workingDaysCsv: HRMS_DEFAULT_POLICY.workingDaysCsv,
+    holidayDateKeys: holidays,
+    capAtToday: true,
+    timeZone: HRMS_DEFAULT_POLICY.timezone,
+    minStartDateKey: HRMS_ATTENDANCE_START_DATE_KEY,
+    referenceDate: new Date('2026-12-16T12:00:00Z'),
+  });
+  assert.equal(dec16Mtd, 0);
+
+  const dec16Emp = calculateEmployeeEffectiveWorkingDays({
+    monthKey: '2026-12',
+    workingDaysCsv: HRMS_DEFAULT_POLICY.workingDaysCsv,
+    holidayDateKeys: holidays,
+    joinedAt: new Date('2026-12-01T00:00:00Z'),
+    timeZone: HRMS_DEFAULT_POLICY.timezone,
+    capAtToday: true,
+    minEffectiveDateKey: HRMS_ATTENDANCE_START_DATE_KEY,
+    referenceDate: new Date('2026-12-16T12:00:00Z'),
+  });
+  assert.equal(dec16Emp, 0);
+
+  const dec17Mtd = countWorkingDaysInMonth({
+    monthKey: '2026-12',
+    workingDaysCsv: HRMS_DEFAULT_POLICY.workingDaysCsv,
+    holidayDateKeys: holidays,
+    capAtToday: true,
+    timeZone: HRMS_DEFAULT_POLICY.timezone,
+    minStartDateKey: HRMS_ATTENDANCE_START_DATE_KEY,
+    referenceDate: new Date('2026-12-17T06:00:00Z'),
+  });
+  assert.equal(dec17Mtd, 1);
+
+  const dec18Mtd = countWorkingDaysInMonth({
+    monthKey: '2026-12',
+    workingDaysCsv: HRMS_DEFAULT_POLICY.workingDaysCsv,
+    holidayDateKeys: holidays,
+    capAtToday: true,
+    timeZone: HRMS_DEFAULT_POLICY.timezone,
+    minStartDateKey: HRMS_ATTENDANCE_START_DATE_KEY,
+    referenceDate: new Date('2026-12-18T06:00:00Z'),
+  });
+  assert.equal(dec18Mtd, 2);
 });

@@ -451,7 +451,7 @@ export function AttendanceCheckModal({
         onCloseRef.current();
       }}
       title={mode === 'check-in' ? 'Mark Attendance — Check-In' : 'Mark Attendance — Check-Out'}
-      subtitle={`Official Shift Start: ${policy?.shiftStartTime ?? '09:30'} (${policy?.timezone ?? 'Asia/Kolkata'}) · Grant Location & Camera access`}
+      subtitle={`Official Shift Start: ${policy?.shiftStartTime ?? '10:00'} (${policy?.timezone ?? 'Asia/Kolkata'}) · Grant Location & Camera access`}
       maxWidth="max-w-4xl"
     >
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">

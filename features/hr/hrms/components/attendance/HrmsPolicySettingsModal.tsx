@@ -232,7 +232,7 @@ export function HrmsPolicySettingsModal({
             <input
               id={`${baseId}-fullDayHours`}
               type="number"
-              step="0.5"
+              step="0.25"
               min={1}
               max={16}
               value={form.requiredDailyHours}

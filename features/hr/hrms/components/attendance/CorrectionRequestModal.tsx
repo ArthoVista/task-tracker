@@ -21,8 +21,8 @@ export function CorrectionRequestModal({
   const checkInId = useId();
   const checkOutId = useId();
   const reasonId = useId();
-  const [requestedCheckInTime, setRequestedCheckInTime] = useState('09:30');
-  const [requestedCheckOutTime, setRequestedCheckOutTime] = useState('18:30');
+  const [requestedCheckInTime, setRequestedCheckInTime] = useState('10:00');
+  const [requestedCheckOutTime, setRequestedCheckOutTime] = useState('18:15');
   const [reason, setReason] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);

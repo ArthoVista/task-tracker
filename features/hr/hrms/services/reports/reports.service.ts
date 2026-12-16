@@ -1,5 +1,8 @@
 import { prisma } from '@/lib/prisma';
-import { SHORT_ATTENDANCE_THRESHOLD_PERCENT } from '../../config';
+import {
+  HRMS_ATTENDANCE_START_DATE_KEY,
+  SHORT_ATTENDANCE_THRESHOLD_PERCENT,
+} from '../../config';
 import {
   countWorkingDaysInMonth,
   formatDateKeyInTimezone,
@@ -25,15 +28,22 @@ export function calculateEmployeeEffectiveWorkingDays(params: {
   joinedAt: Date;
   timeZone: string;
   capAtToday?: boolean;
+  minEffectiveDateKey?: string;
+  referenceDate?: Date;
 }): number {
   const joinDateKey = formatDateKeyInTimezone(params.joinedAt, params.timeZone);
+  const effectiveStartKey =
+    params.minEffectiveDateKey && params.minEffectiveDateKey > joinDateKey
+      ? params.minEffectiveDateKey
+      : joinDateKey;
   return countWorkingDaysInMonth({
     monthKey: params.monthKey,
     workingDaysCsv: params.workingDaysCsv,
     holidayDateKeys: params.holidayDateKeys,
     capAtToday: params.capAtToday ?? true,
     timeZone: params.timeZone,
-    minStartDateKey: joinDateKey,
+    minStartDateKey: effectiveStartKey,
+    referenceDate: params.referenceDate,
   });
 }
 
@@ -103,6 +113,7 @@ export async function generateHrmsMonthlyReport(params: {
     holidayDateKeys,
     capAtToday: true,
     timeZone: policy.timezone,
+    minStartDateKey: HRMS_ATTENDANCE_START_DATE_KEY,
   });
 
   const employeeIds = pagedEmployees.map((e) => e.id);
@@ -186,6 +197,7 @@ export async function generateHrmsMonthlyReport(params: {
         joinedAt: emp.createdAt,
         timeZone: policy.timezone,
         capAtToday: true,
+        minEffectiveDateKey: HRMS_ATTENDANCE_START_DATE_KEY,
       });
 
       const userRecs = recordsByUser.get(emp.id) ?? [];

@@ -159,6 +159,7 @@ export function computeCheckoutMetrics(params: {
   wasLate: boolean;
   requiredDailyHours: number;
   halfDayHoursThreshold: number;
+  lateAsHalfDay?: boolean;
 }): {
   workHours: number;
   overtimeHours: number;
@@ -185,6 +186,8 @@ export function computeCheckoutMetrics(params: {
   let status: 'PRESENT' | 'LATE' | 'HALF_DAY' | 'ABSENT';
   if (workHours < halfDayMin) {
     status = 'ABSENT';
+  } else if (params.lateAsHalfDay && params.wasLate) {
+    status = 'HALF_DAY';
   } else if (workHours < fullDayMin) {
     status = 'HALF_DAY';
   } else {
@@ -352,10 +355,11 @@ export function countWorkingDaysInMonth(params: {
   capAtToday?: boolean;
   timeZone?: string;
   minStartDateKey?: string;
+  referenceDate?: Date;
 }): number {
   const tz = params.timeZone ?? DEFAULT_TIMEZONE;
   const { startDateKey, endDateKey } = getMonthDateBounds(params.monthKey, tz);
-  const todayKey = formatDateKeyInTimezone(new Date(), tz);
+  const todayKey = formatDateKeyInTimezone(params.referenceDate ?? new Date(), tz);
   const effectiveStart =
     params.minStartDateKey && params.minStartDateKey > startDateKey
       ? params.minStartDateKey

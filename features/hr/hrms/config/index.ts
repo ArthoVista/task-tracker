@@ -5,10 +5,10 @@ export const HRMS_DEFAULT_POLICY = {
   geofenceRadiusMeters: 100,
   enforceGeofence: true,
   requireFaceVerification: true,
-  shiftStartTime: '09:30',
-  shiftEndTime: '18:30',
-  lateGraceMinutes: 30, // 09:30 + 30m = 10:00 AM threshold
-  requiredDailyHours: 8,
+  shiftStartTime: '10:00',
+  shiftEndTime: '18:15',
+  lateGraceMinutes: 10, // 10:00 + 10m = 10:10 AM threshold; after 10:10 AM => HALF_DAY
+  requiredDailyHours: 8.25,
   halfDayHoursThreshold: 4,
   workingDaysCsv: 'MON,TUE,WED,THU,FRI,SAT',
   defaultClQuota: 12,
@@ -37,6 +37,7 @@ export const BIOMETRIC_LIMITS = {
 } as const;
 
 export const SHORT_ATTENDANCE_THRESHOLD_PERCENT = 75;
+export const HRMS_ATTENDANCE_START_DATE_KEY = '2026-12-17';
 
 export {
   HRMS_DEFAULT_PAGE_SIZE,

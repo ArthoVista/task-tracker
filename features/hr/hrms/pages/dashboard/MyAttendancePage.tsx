@@ -311,7 +311,7 @@ export function MyAttendancePage() {
     <div className="mx-auto max-w-[1300px] space-y-5">
       <PageHeader
         title="My Attendance"
-        subtitle={`Today (${todayDateKey}) · Shift ${policy?.shiftStartTime ?? '09:30'} – ${policy?.shiftEndTime ?? '18:30'} (${policy?.timezone ?? 'Asia/Kolkata'})`}
+        subtitle={`Today (${todayDateKey}) · Shift ${policy?.shiftStartTime ?? '10:00'} – ${policy?.shiftEndTime ?? '18:15'} (${policy?.timezone ?? 'Asia/Kolkata'})`}
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <button

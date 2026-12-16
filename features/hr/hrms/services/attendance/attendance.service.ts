@@ -513,7 +513,7 @@ export async function checkInEmployee(params: {
     timezone: policy.timezone,
   });
 
-  const status: AttendanceStatus = lateness.isLate ? 'LATE' : 'PRESENT';
+  const status: AttendanceStatus = lateness.isLate ? 'HALF_DAY' : 'PRESENT';
   const livenessSummary = summarizeClientLivenessTelemetry(params.livenessTelemetry);
 
   const saved = await prisma.$transaction(async (tx) => {
@@ -626,8 +626,8 @@ export async function checkInEmployee(params: {
       managerId: userRow?.managerId,
       eventType: 'HR_ATTENDANCE_EXCEPTION',
       severity: 'WARNING',
-      title: `Late check-in recorded: ${params.actor.name}`,
-      message: `${params.actor.name} checked in ${lateness.lateByMinutes} min late on ${dateKey}.`,
+      title: `Late check-in (Half Day): ${params.actor.name}`,
+      message: `${params.actor.name} checked in ${lateness.lateByMinutes} min after the grace window on ${dateKey} (marked Half Day).`,
       link: '/hr/attendance',
       targetId: saved.id,
       targetType: 'attendance_record',
@@ -702,6 +702,7 @@ export async function checkOutEmployee(params: {
       wasLate: existing.isLate,
       requiredDailyHours: policy.requiredDailyHours,
       halfDayHoursThreshold: policy.halfDayHoursThreshold,
+      lateAsHalfDay: true,
     });
   } catch (err) {
     throw new AuthError(
@@ -999,7 +1000,7 @@ export async function reviewAttendanceCorrection(params: {
         });
         isLate = lateness.isLate;
         lateByMinutes = lateness.lateByMinutes;
-        nextStatus = isLate ? 'LATE' : 'PRESENT';
+        nextStatus = isLate ? 'HALF_DAY' : 'PRESENT';
       }
 
       if (nextCheckIn && nextCheckOut) {
@@ -1011,6 +1012,7 @@ export async function reviewAttendanceCorrection(params: {
             wasLate: isLate,
             requiredDailyHours: policy.requiredDailyHours,
             halfDayHoursThreshold: policy.halfDayHoursThreshold,
+            lateAsHalfDay: true,
           });
         } catch (err) {
           throw new AuthError(
@@ -1139,6 +1141,7 @@ export async function adminMarkAttendance(params: {
         wasLate: isLate,
         requiredDailyHours: policy.requiredDailyHours,
         halfDayHoursThreshold: policy.halfDayHoursThreshold,
+        lateAsHalfDay: params.status !== 'LATE',
       });
       workHours = metrics.workHours;
       overtimeHours = metrics.overtimeHours;
