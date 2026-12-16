@@ -52,16 +52,24 @@ export function HrmsCalendarGrid({
   }
 
   return (
-    <div className="rounded-xl border border-slate-200 bg-white p-4">
-      <div className="mb-3 grid grid-cols-7 gap-2 text-center text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+    <div className="rounded-xl border border-slate-200 bg-white p-2.5 sm:p-4">
+      <div className="mb-2 sm:mb-3 grid grid-cols-7 gap-1 sm:gap-2 text-center text-[10px] sm:text-[11px] font-semibold uppercase tracking-wide text-slate-500">
         {WEEK_HEADERS.map((h) => (
-          <div key={h}>{h}</div>
+          <div key={h} className="min-w-0">
+            <span className="sm:hidden">{h.slice(0, 1)}</span>
+            <span className="hidden sm:inline">{h}</span>
+          </div>
         ))}
       </div>
-      <div className="grid grid-cols-7 gap-2">
+      <div className="grid grid-cols-7 gap-1 sm:gap-2">
         {cells.map((cell, idx) => {
           if (!cell.day || !cell.dateKey) {
-            return <div key={`empty-${idx}`} className="min-h-[72px] rounded-lg bg-slate-50/50" />;
+            return (
+              <div
+                key={`empty-${idx}`}
+                className="min-h-[54px] sm:min-h-[72px] rounded-lg bg-slate-50/50"
+              />
+            );
           }
 
           const rec = recordMap.get(cell.dateKey);
@@ -74,7 +82,7 @@ export function HrmsCalendarGrid({
             <div
               key={cell.dateKey}
               className={cn(
-                'flex min-h-[72px] flex-col justify-between gap-1 rounded-lg border p-1.5 text-xs transition-colors',
+                'flex min-w-0 min-h-[54px] sm:min-h-[72px] flex-col justify-between gap-0.5 sm:gap-1 overflow-hidden rounded-lg border p-1 sm:p-1.5 text-[11px] sm:text-xs transition-colors',
                 hol
                   ? 'border-violet-200 bg-violet-50/70'
                   : isToday
@@ -97,53 +105,67 @@ export function HrmsCalendarGrid({
                         : cell.dateKey
               }
             >
-              <div className="flex items-center justify-between gap-1">
-                <div className="flex items-center gap-1">
+              <div className="flex min-w-0 items-center justify-between gap-0.5 sm:gap-1">
+                <div className="flex min-w-0 items-center gap-1">
                   <span
                     className={cn(
-                      'font-semibold tabular-nums',
+                      'font-semibold tabular-nums leading-none',
                       isToday ? 'text-[#5249C9]' : 'text-slate-700'
                     )}
                   >
                     {cell.day}
                   </span>
                   {isToday && (
-                    <span className="rounded bg-[#635BDB] px-1 py-px text-[9px] font-semibold text-white">
-                      Today
-                    </span>
+                    <>
+                      <span className="hidden sm:inline rounded bg-[#635BDB] px-1 py-px text-[9px] font-semibold text-white">
+                        Today
+                      </span>
+                      <span
+                        className="inline-block h-1.5 w-1.5 shrink-0 rounded-full bg-[#635BDB] sm:hidden"
+                        aria-label="Today"
+                      />
+                    </>
                   )}
                 </div>
                 {rec && (
                   <span
                     className={cn(
-                      'h-2 w-2 rounded-full',
+                      'h-1.5 w-1.5 sm:h-2 sm:w-2 shrink-0 rounded-full',
                       meta?.dotClass ?? 'bg-slate-400'
                     )}
                   />
                 )}
               </div>
               {hol ? (
-                <span className="truncate text-[10px] font-medium text-violet-700">
+                <span className="block truncate text-[9px] sm:text-[10px] font-medium text-violet-700">
                   {hol.name}
                 </span>
               ) : rec ? (
-                <div className="space-y-1">
-                  <div className="truncate text-[10px] font-medium text-slate-600">
-                    {meta?.label}
-                    {rec.workHours > 0
-                      ? ` · ${rec.workHours}h`
-                      : rec.checkInTime
-                        ? ` · ${formatTimeHhMmInTimezone(new Date(rec.checkInTime), timezone)}`
-                        : ''}
+                <div className="min-w-0 space-y-1">
+                  <div className="truncate text-[9px] sm:text-[10px] font-medium text-slate-600">
+                    <span className="sm:hidden">{meta?.label?.slice(0, 4)}</span>
+                    <span className="hidden sm:inline">
+                      {meta?.label}
+                      {rec.workHours > 0
+                        ? ` · ${rec.workHours}h`
+                        : rec.checkInTime
+                          ? ` · ${formatTimeHhMmInTimezone(new Date(rec.checkInTime), timezone)}`
+                          : ''}
+                    </span>
                   </div>
                   {isToday && canCheckOutToday && onCheckOutToday && (
                     <button
                       type="button"
                       disabled={markingBusy}
                       onClick={onCheckOutToday}
-                      className="w-full truncate rounded bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
+                      className="w-full truncate rounded bg-slate-900 px-1 sm:px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold text-white hover:bg-slate-800 disabled:opacity-50"
                     >
-                      {markingBusy ? 'Saving...' : 'Check Out'}
+                      {markingBusy ? '...' : (
+                        <>
+                          <span className="sm:hidden">Out</span>
+                          <span className="hidden sm:inline">Check Out</span>
+                        </>
+                      )}
                     </button>
                   )}
                 </div>
@@ -152,14 +174,22 @@ export function HrmsCalendarGrid({
                   type="button"
                   disabled={markingBusy}
                   onClick={onMarkToday}
-                  className="w-full truncate rounded bg-[#635BDB] px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-[#5249C9] disabled:opacity-50"
+                  className="w-full truncate rounded bg-[#635BDB] px-1 sm:px-1.5 py-0.5 text-[9px] sm:text-[10px] font-semibold text-white hover:bg-[#5249C9] disabled:opacity-50"
                 >
-                  {markingBusy ? 'Saving...' : 'Check In'}
+                  {markingBusy ? '...' : (
+                    <>
+                      <span className="sm:hidden">In</span>
+                      <span className="hidden sm:inline">Check In</span>
+                    </>
+                  )}
                 </button>
               ) : isFuture ? (
-                <span className="text-[10px] text-slate-300">Locked</span>
+                <span className="truncate text-[9px] sm:text-[10px] text-slate-300">
+                  <span className="sm:hidden">—</span>
+                  <span className="hidden sm:inline">Locked</span>
+                </span>
               ) : (
-                <span className="text-[10px] text-slate-400">—</span>
+                <span className="text-[9px] sm:text-[10px] text-slate-400">—</span>
               )}
             </div>
           );

@@ -402,10 +402,10 @@ export function MyAttendancePage() {
       )}
 
       {policy?.enforceGeofence && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-4 py-3 text-xs text-slate-600">
-          <div className="flex items-center gap-2">
-            <MapPin className="h-4 w-4 text-[#635BDB]" />
-            <span>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3.5 py-3 sm:px-4 text-xs text-slate-600">
+          <div className="flex min-w-0 items-start sm:items-center gap-2">
+            <MapPin className="mt-0.5 sm:mt-0 h-4 w-4 shrink-0 text-[#635BDB]" />
+            <span className="min-w-0 break-words">
               Office Geofence: <strong>{policy.officeName}</strong> (radius{' '}
               {policy.geofenceRadiusMeters}m)
             </span>
@@ -473,7 +473,7 @@ export function MyAttendancePage() {
       {/* Temporarily commented out: Biometric Privacy & Consent card */}
 
       <div className="space-y-2">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-slate-900">
             Monthly Attendance Calendar
           </h2>
@@ -482,7 +482,7 @@ export function MyAttendancePage() {
             aria-label="Select attendance calendar month"
             value={monthKey}
             onChange={(e) => setMonthKey(e.target.value)}
-            className="h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
+            className="h-8 w-full sm:w-auto rounded-lg border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
           />
         </div>
         <HrmsCalendarGrid
