@@ -374,8 +374,8 @@ test('Structural verification: Phase B offboarding retention, P2002 guard, notif
   assert.ok(migSql.includes('AttendanceCorrectionRequest_userId_fkey'));
 });
 
-test('First-time face self-registration schema & 60m ArthoVista HQ geofence defaults hold', () => {
-  assert.equal(HRMS_DEFAULT_POLICY.geofenceRadiusMeters, 60);
+test('First-time face self-registration schema & 100m ArthoVista HQ geofence defaults hold', () => {
+  assert.equal(HRMS_DEFAULT_POLICY.geofenceRadiusMeters, 100);
   assert.equal(HRMS_DEFAULT_POLICY.officeLatitude, 28.612321);
   assert.equal(HRMS_DEFAULT_POLICY.officeLongitude, 77.36582);
   assert.equal(HRMS_DEFAULT_POLICY.enforceGeofence, true);

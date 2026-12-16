@@ -55,7 +55,7 @@ export function MyFaceRegistrationPage() {
     <div className="mx-auto max-w-[960px] space-y-5">
       <PageHeader
         title="My Face Registration"
-        subtitle="New employees register their live face once here. Daily Check-In and Check-Out match your registered face within the 60m office range."
+        subtitle={`New employees register their live face once here. Daily Check-In and Check-Out match your registered face within the ${HRMS_DEFAULT_POLICY.geofenceRadiusMeters}m office range.`}
         actions={
           <Link
             href="/dashboard/my-attendance"
@@ -148,7 +148,10 @@ export function MyFaceRegistrationPage() {
                   <li>Allow camera access when prompted.</li>
                   <li>Look inside the circular guide while 5 multi-angle face frames are captured.</li>
                   <li>Accept the biometric privacy notice and save your encrypted profile.</li>
-                  <li>Mark daily attendance from My Attendance using your saved face + 60m GPS.</li>
+                  <li>
+                    Mark daily attendance from My Attendance using your saved face +{' '}
+                    {HRMS_DEFAULT_POLICY.geofenceRadiusMeters}m GPS.
+                  </li>
                 </ol>
                 <button
                   type="button"
@@ -205,7 +208,7 @@ export function MyFaceRegistrationPage() {
             setStatus(updated);
             setBanner({
               type: 'success',
-              text: 'Face registered successfully! You can now mark daily Check-In & Check-Out with your face and 60m GPS.',
+              text: `Face registered successfully! You can now mark daily Check-In & Check-Out with your face and ${HRMS_DEFAULT_POLICY.geofenceRadiusMeters}m GPS.`,
             });
             void loadStatus();
           }}

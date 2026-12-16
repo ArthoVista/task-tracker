@@ -2,7 +2,7 @@ export const HRMS_DEFAULT_POLICY = {
   officeName: 'ArthoVista HQ — BHA Millenium Road, Sector 62, Noida, UP 201309',
   officeLatitude: 28.612321,
   officeLongitude: 77.36582,
-  geofenceRadiusMeters: 60,
+  geofenceRadiusMeters: 100,
   enforceGeofence: true,
   requireFaceVerification: true,
   shiftStartTime: '09:30',
