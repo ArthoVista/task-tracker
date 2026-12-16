@@ -31,17 +31,20 @@ function resolveBiometricMasterSecret(
     return dedicated;
   }
 
+  const fallback =
+    env.VAULT_ENCRYPTION_KEY?.trim() ||
+    env.AUTH_SECRET?.trim() ||
+    env.TOTP_ENCRYPTION_KEY?.trim() ||
+    '';
+  if (fallback.length >= BIOMETRIC_KEY_MIN_LENGTH) {
+    return fallback;
+  }
+
   if (env.NODE_ENV === 'production') {
     throw new AuthError(
       'Biometric encryption key is not configured. Set HRMS_BIOMETRIC_ENCRYPTION_KEY in the server environment.',
       500
     );
-  }
-
-  const fallback =
-    env.VAULT_ENCRYPTION_KEY?.trim() || env.AUTH_SECRET?.trim() || '';
-  if (fallback.length >= BIOMETRIC_KEY_MIN_LENGTH) {
-    return fallback;
   }
 
   return 'dev-only-non-prod-biometric-key-32bytes';

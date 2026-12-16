@@ -116,11 +116,23 @@ test('Biometric AES-256-GCM encryption protects descriptors at rest and fails cl
   assert.equal(decrypted[0].length, 128);
   assert.ok(Math.abs(decrypted[0][0] - normalizedSample[0]) < 1e-6);
 
-  // Missing key in production MUST throw
+  // Missing key in production with no server master secret MUST still throw
   assert.throws(
     () => encryptBiometricDescriptors(sample, { NODE_ENV: 'production' }),
     /HRMS_BIOMETRIC_ENCRYPTION_KEY/
   );
+
+  // When HRMS_BIOMETRIC_ENCRYPTION_KEY is omitted in production, derives cleanly from AUTH_SECRET / TOTP_ENCRYPTION_KEY
+  const authFallbackEnv = {
+    NODE_ENV: 'production',
+    AUTH_SECRET: 'prod-auth-secret-with-at-least-16-chars',
+  };
+  const fallbackEnvelope = encryptBiometricDescriptors(sample, authFallbackEnv);
+  const decryptedWithAuth = decryptBiometricDescriptors({
+    descriptorsEncrypted: fallbackEnvelope,
+    env: authFallbackEnv,
+  });
+  assert.equal(decryptedWithAuth.length, 1);
 
   // Too-short key MUST throw
   assert.throws(
