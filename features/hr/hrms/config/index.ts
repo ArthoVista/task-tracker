@@ -8,7 +8,7 @@ export const HRMS_DEFAULT_POLICY = {
   shiftStartTime: '10:00',
   shiftEndTime: '18:15',
   lateGraceMinutes: 10, // 10:00 + 10m = 10:10 AM threshold; after 10:10 AM => HALF_DAY
-  requiredDailyHours: 8.25,
+  requiredDailyHours: 8,
   halfDayHoursThreshold: 4,
   workingDaysCsv: 'MON,TUE,WED,THU,FRI,SAT',
   defaultClQuota: 12,

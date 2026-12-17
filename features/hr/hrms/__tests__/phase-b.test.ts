@@ -421,7 +421,7 @@ test('10:00-18:15 shift, 10m grace (10:10 AM), and post-10:10 late check-in => H
   assert.equal(HRMS_DEFAULT_POLICY.shiftStartTime, '10:00');
   assert.equal(HRMS_DEFAULT_POLICY.shiftEndTime, '18:15');
   assert.equal(HRMS_DEFAULT_POLICY.lateGraceMinutes, 10);
-  assert.equal(HRMS_DEFAULT_POLICY.requiredDailyHours, 8.25);
+  assert.equal(HRMS_DEFAULT_POLICY.requiredDailyHours, 8);
 
   // 10:10 AM exact boundary -> not late (PRESENT)
   const onGrace = evaluateCheckInLateness({
@@ -434,7 +434,7 @@ test('10:00-18:15 shift, 10m grace (10:10 AM), and post-10:10 late check-in => H
   assert.equal(onGrace.isLate, false);
   assert.equal(onGrace.lateByMinutes, 0);
 
-  // 10:10 AM check-in + 18:15 check-out (8.08h >= 8.00h fullDayMin) -> PRESENT, 0 overtime
+  // 10:10 AM check-in + 18:15 check-out (8.08h >= 7.75h fullDayMin) -> PRESENT
   const onTimeOut = computeCheckoutMetrics({
     checkInTime: parseIstDateTime('2026-12-17', '10:10'),
     checkOutTime: parseIstDateTime('2026-12-17', '18:15'),
@@ -444,7 +444,7 @@ test('10:00-18:15 shift, 10m grace (10:10 AM), and post-10:10 late check-in => H
     lateAsHalfDay: true,
   });
   assert.equal(onTimeOut.status, 'PRESENT');
-  assert.equal(onTimeOut.overtimeHours, 0);
+  assert.equal(onTimeOut.overtimeHours, 0.08);
 
   // 10:11 AM (after 10m grace) -> late -> HALF_DAY even if full 8+ hours worked until 18:15
   const afterGrace = evaluateCheckInLateness({
