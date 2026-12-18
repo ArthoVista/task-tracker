@@ -16,6 +16,7 @@ import {
 import type { NotificationCategoryKey, NotificationSeverityKey } from '@/types';
 import { cn } from '@/lib/utils';
 import {
+  formatNotificationExactTime,
   formatNotificationRelativeTime,
   formatNotificationUnreadBadge,
   getSafeNotificationHref,
@@ -282,8 +283,8 @@ export function NotificationBellDropdown({
                         {n.title}
                       </span>
                       <span
-                        title={n.timestamp}
-                        className="shrink-0 text-[10px] text-slate-400"
+                        title={formatNotificationExactTime(n.timestamp, n.createdAt)}
+                        className="shrink-0 text-[10px] text-slate-400 tabular-nums"
                       >
                         {formatNotificationRelativeTime(n.timestamp, n.createdAt)}
                       </span>
@@ -291,16 +292,23 @@ export function NotificationBellDropdown({
                     <p className="mt-0.5 line-clamp-2 text-xs text-slate-600">
                       {n.message}
                     </p>
-                    {n.severity && n.severity !== 'INFO' && (
-                      <span
-                        className={cn(
-                          'mt-1 inline-flex rounded border px-1.5 py-0.2 text-[9px] font-semibold uppercase',
-                          getNotificationSeverityBadgeClass(n.severity)
-                        )}
-                      >
-                        {n.severity}
-                      </span>
-                    )}
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                      {n.severity && n.severity !== 'INFO' && (
+                        <span
+                          className={cn(
+                            'inline-flex rounded border px-1.5 py-0.2 text-[9px] font-semibold uppercase',
+                            getNotificationSeverityBadgeClass(n.severity)
+                          )}
+                        >
+                          {n.severity}
+                        </span>
+                      )}
+                      {formatNotificationExactTime(n.timestamp, n.createdAt) && (
+                        <span className="text-[10px] text-slate-400 tabular-nums">
+                          {formatNotificationExactTime(n.timestamp, n.createdAt)}
+                        </span>
+                      )}
+                    </div>
                   </button>
                   <div className="mt-1 flex shrink-0 items-center gap-1">
                     {!n.read && (

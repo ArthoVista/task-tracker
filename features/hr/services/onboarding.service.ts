@@ -300,12 +300,19 @@ export async function listOnboardingTemplates(
   workspaceId: string,
   options?: { includeArchived?: boolean; activeOnly?: boolean }
 ): Promise<OnboardingTemplateDTO[]> {
-  const all = await ensureDefaultOnboardingTemplates(workspaceId);
-  return all.filter((tpl) => {
-    if (!options?.includeArchived && tpl.isArchived) return false;
-    if (options?.activeOnly && (!tpl.isActive || tpl.isArchived)) return false;
-    return true;
+  await ensureDefaultOnboardingTemplates(workspaceId);
+  const templates = await prisma.onboardingTemplate.findMany({
+    where: {
+      workspaceId,
+      ...(!options?.includeArchived && !options?.activeOnly
+        ? { isArchived: false }
+        : {}),
+      ...(options?.activeOnly ? { isActive: true, isArchived: false } : {}),
+    },
+    orderBy: [{ isDefault: 'desc' }, { isArchived: 'asc' }, { name: 'asc' }],
+    include: TEMPLATE_INCLUDE,
   });
+  return templates.map(mapTemplateRow);
 }
 
 export async function createOnboardingTemplate(
@@ -933,21 +940,84 @@ export async function getOnboardingDashboardData(
   await ensureDefaultOnboardingTemplates(workspaceId);
   const todayYmd = todayYmdLocal();
   const in30DaysYmd = computeOffsetDateYmd(todayYmd, 30);
+  const page = Math.max(1, input.page ?? 1);
+  const pageSize = Math.min(50, Math.max(1, input.pageSize ?? 10));
+  const q = input.search?.trim() ?? '';
 
-  const [allRecords, awaitingUsers] = await Promise.all([
-    prisma.employeeOnboarding.findMany({
+  const where: Prisma.EmployeeOnboardingWhereInput = {
+    workspaceId,
+    ...(input.status && input.status !== 'ALL' ? { status: input.status } : {}),
+    ...(input.departmentId && input.departmentId !== 'ALL'
+      ? { employee: { departmentId: input.departmentId } }
+      : {}),
+    ...(q
+      ? {
+          OR: [
+            { onboardingCode: { contains: q, mode: 'insensitive' } },
+            { employee: { name: { contains: q, mode: 'insensitive' } } },
+            { employee: { email: { contains: q, mode: 'insensitive' } } },
+            {
+              employee: {
+                department: { name: { contains: q, mode: 'insensitive' } },
+              },
+            },
+          ],
+        }
+      : {}),
+  };
+
+  const awaitingWhere: Prisma.UserWhereInput = {
+    workspaceId,
+    status: 'ACTIVE',
+    deletedAt: null,
+    onboardingStatus: 'NOT_STARTED',
+    onboardingRecords: { none: {} },
+  };
+
+  const [
+    statusGroups,
+    progressAgg,
+    overdueTasks,
+    upcomingJoinings,
+    awaitingOnboardingCount,
+    total,
+    pagedRecords,
+    awaitingUsers,
+  ] = await Promise.all([
+    prisma.employeeOnboarding.groupBy({
+      by: ['status'],
       where: { workspaceId },
-      orderBy: [{ createdAt: 'desc' }],
-      include: ONBOARDING_SUMMARY_INCLUDE,
+      _count: { _all: true },
     }),
-    prisma.user.findMany({
+    prisma.employeeOnboarding.aggregate({
+      where: { workspaceId },
+      _avg: { progressPct: true },
+    }),
+    prisma.employeeOnboardingItem.count({
       where: {
         workspaceId,
-        status: 'ACTIVE',
-        deletedAt: null,
-        onboardingStatus: 'NOT_STARTED',
-        onboardingRecords: { none: {} },
+        status: { notIn: ['COMPLETED', 'SKIPPED'] },
+        dueDate: { not: '', lt: todayYmd },
       },
+    }),
+    prisma.employeeOnboarding.count({
+      where: {
+        workspaceId,
+        status: { not: 'COMPLETED' },
+        joiningDate: { gte: todayYmd, lte: in30DaysYmd },
+      },
+    }),
+    prisma.user.count({ where: awaitingWhere }),
+    prisma.employeeOnboarding.count({ where }),
+    prisma.employeeOnboarding.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }],
+      include: ONBOARDING_SUMMARY_INCLUDE,
+      skip: (page - 1) * pageSize,
+      take: pageSize,
+    }),
+    prisma.user.findMany({
+      where: awaitingWhere,
       orderBy: { joinedDate: 'desc' },
       select: {
         id: true,
@@ -962,62 +1032,30 @@ export async function getOnboardingDashboardData(
     }),
   ]);
 
-  const mappedAll = allRecords.map((r) => mapOnboardingSummary(r, todayYmd));
-
-  const inProgressCount = mappedAll.filter(
-    (r) => r.status === 'IN_PROGRESS' || r.status === 'NOT_STARTED'
-  ).length;
-  const completedCount = mappedAll.filter((r) => r.status === 'COMPLETED').length;
-  const overdueTasks = mappedAll.reduce((sum, r) => sum + r.overdueItems, 0);
-  const upcomingJoinings = mappedAll.filter(
-    (r) =>
-      r.status !== 'COMPLETED' &&
-      r.joiningDate >= todayYmd &&
-      r.joiningDate <= in30DaysYmd
-  ).length;
-  const averageCompletionPct =
-    mappedAll.length > 0
-      ? Math.round(
-          mappedAll.reduce((sum, r) => sum + r.progressPct, 0) / mappedAll.length
-        )
-      : 0;
-
-  let filtered = mappedAll;
-  if (input.status && input.status !== 'ALL') {
-    filtered = filtered.filter((r) => r.status === input.status);
-  }
-  if (input.departmentId && input.departmentId !== 'ALL') {
-    const dept = await findHrDepartmentInWorkspace(input.departmentId, workspaceId);
-    if (dept) {
-      filtered = filtered.filter((r) => r.departmentName === dept.name);
+  let inProgressCount = 0;
+  let completedCount = 0;
+  for (const g of statusGroups) {
+    if (g.status === 'IN_PROGRESS' || g.status === 'NOT_STARTED') {
+      inProgressCount += g._count._all;
+    } else if (g.status === 'COMPLETED') {
+      completedCount += g._count._all;
     }
   }
-  const q = input.search?.trim().toLowerCase() ?? '';
-  if (q) {
-    filtered = filtered.filter(
-      (r) =>
-        r.employeeName.toLowerCase().includes(q) ||
-        r.employeeEmail.toLowerCase().includes(q) ||
-        r.onboardingCode.toLowerCase().includes(q) ||
-        r.departmentName.toLowerCase().includes(q)
-    );
-  }
-
-  const page = Math.max(1, input.page ?? 1);
-  const pageSize = Math.min(50, Math.max(1, input.pageSize ?? 10));
-  const total = filtered.length;
-  const records = filtered.slice((page - 1) * pageSize, page * pageSize);
+  const averageCompletionPct =
+    progressAgg._avg.progressPct !== null
+      ? Math.round(progressAgg._avg.progressPct)
+      : 0;
 
   return {
     metrics: {
-      awaitingOnboarding: awaitingUsers.length,
+      awaitingOnboarding: awaitingOnboardingCount,
       inProgress: inProgressCount,
       completedOnboarding: completedCount,
       overdueTasks,
       upcomingJoinings,
       averageCompletionPct,
     },
-    records,
+    records: pagedRecords.map((r) => mapOnboardingSummary(r, todayYmd)),
     total,
     page,
     pageSize,

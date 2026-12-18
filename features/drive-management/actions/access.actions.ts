@@ -388,49 +388,75 @@ export async function assignFolderPermissionAction(
     );
 
     const upsertedIds: string[] = [];
-    await prisma.$transaction(async (tx) => {
-      for (const folder of validFolders) {
-        const existing = existingByFolderId.get(folder.id) ?? null;
+    const toCreatePayloads: Array<{
+      workspaceId: string;
+      clientId: string;
+      folderId: string;
+      userId: string;
+      assignedById: string;
+      canView: boolean;
+      canUpload: boolean;
+      canEdit: boolean;
+      canDownload: boolean;
+      canDelete: boolean;
+      canShare: boolean;
+      inheritChildren: boolean;
+      isOverride: boolean;
+      expiresAt: Date | null;
+      revokedAt: null;
+    }> = [];
+    const toUpdateIds: string[] = [];
 
-        auditPayloads.push({
+    for (const folder of validFolders) {
+      const existing = existingByFolderId.get(folder.id) ?? null;
+
+      auditPayloads.push({
+        folderId: folder.id,
+        path: folder.path,
+        isUpdate: Boolean(existing),
+        previousPermissions: existing
+          ? {
+              canView: existing.canView,
+              canUpload: existing.canUpload,
+              canEdit: existing.canEdit,
+              canDownload: existing.canDownload,
+              canDelete: existing.canDelete,
+              canShare: existing.canShare,
+              inheritChildren: existing.inheritChildren,
+              isOverride: existing.isOverride,
+              revokedAt: existing.revokedAt?.toISOString() ?? null,
+            }
+          : null,
+      });
+
+      if (existing) {
+        toUpdateIds.push(existing.id);
+      } else {
+        toCreatePayloads.push({
+          workspaceId: WORKSPACE_ID,
+          clientId,
           folderId: folder.id,
-          path: folder.path,
-          isUpdate: Boolean(existing),
-          previousPermissions: existing
-            ? {
-                canView: existing.canView,
-                canUpload: existing.canUpload,
-                canEdit: existing.canEdit,
-                canDownload: existing.canDownload,
-                canDelete: existing.canDelete,
-                canShare: existing.canShare,
-                inheritChildren: existing.inheritChildren,
-                isOverride: existing.isOverride,
-                revokedAt: existing.revokedAt?.toISOString() ?? null,
-              }
-            : null,
+          userId,
+          assignedById: admin.id,
+          canView: capabilities.canView,
+          canUpload: capabilities.canUpload,
+          canEdit: capabilities.canEdit,
+          canDownload: capabilities.canDownload,
+          canDelete: capabilities.canDelete,
+          canShare: capabilities.canShare,
+          inheritChildren,
+          isOverride,
+          expiresAt: expiryDate,
+          revokedAt: null,
         });
+      }
+    }
 
-        const upserted = await tx.driveFolderPermission.upsert({
-          where: { folderId_userId: { folderId: folder.id, userId } },
-          create: {
-            workspaceId: WORKSPACE_ID,
-            clientId,
-            folderId: folder.id,
-            userId,
-            assignedById: admin.id,
-            canView: capabilities.canView,
-            canUpload: capabilities.canUpload,
-            canEdit: capabilities.canEdit,
-            canDownload: capabilities.canDownload,
-            canDelete: capabilities.canDelete,
-            canShare: capabilities.canShare,
-            inheritChildren,
-            isOverride,
-            expiresAt: expiryDate,
-            revokedAt: null,
-          },
-          update: {
+    await prisma.$transaction(async (tx) => {
+      if (toUpdateIds.length > 0) {
+        await tx.driveFolderPermission.updateMany({
+          where: { id: { in: toUpdateIds } },
+          data: {
             assignedById: admin.id,
             canView: capabilities.canView,
             canUpload: capabilities.canUpload,
@@ -444,19 +470,34 @@ export async function assignFolderPermissionAction(
             revokedAt: null,
           },
         });
-        upsertedIds.push(upserted.id);
+        upsertedIds.push(...toUpdateIds);
+      }
+      if (toCreatePayloads.length > 0) {
+        const created = await tx.driveFolderPermission.createManyAndReturn({
+          data: toCreatePayloads,
+          select: { id: true },
+        });
+        upsertedIds.push(...created.map((r) => r.id));
       }
     });
 
     const googleSyncErrors: string[] = [];
-    for (const permId of upsertedIds) {
-      const syncRes = await syncSinglePermissionWithGoogle({
-        permissionId: permId,
-        actorId: admin.id,
-        workspaceId: WORKSPACE_ID,
-      });
-      if (!syncRes.skipped && !syncRes.synced && syncRes.error) {
-        googleSyncErrors.push(syncRes.error);
+    const GOOGLE_SYNC_CONCURRENCY = 4;
+    for (let i = 0; i < upsertedIds.length; i += GOOGLE_SYNC_CONCURRENCY) {
+      const chunk = upsertedIds.slice(i, i + GOOGLE_SYNC_CONCURRENCY);
+      const chunkResults = await Promise.all(
+        chunk.map((permId) =>
+          syncSinglePermissionWithGoogle({
+            permissionId: permId,
+            actorId: admin.id,
+            workspaceId: WORKSPACE_ID,
+          })
+        )
+      );
+      for (const syncRes of chunkResults) {
+        if (!syncRes.skipped && !syncRes.synced && syncRes.error) {
+          googleSyncErrors.push(syncRes.error);
+        }
       }
     }
 
@@ -552,33 +593,78 @@ export async function bulkAssignPermissionsAction(
       return { ok: false, error: 'One or more selected folders are invalid or archived.' };
     }
 
-    await prisma.$transaction(async (tx) => {
-      for (const user of users) {
-        for (const folder of folders) {
-          await tx.driveFolderPermission.upsert({
-            where: { folderId_userId: { folderId: folder.id, userId: user.id } },
-            create: {
-              workspaceId: WORKSPACE_ID,
-              clientId: folder.clientId,
-              folderId: folder.id,
-              userId: user.id,
-              assignedById: admin.id,
-              ...capabilities,
-              inheritChildren,
-              isOverride,
-              expiresAt: expiryDate,
-              revokedAt: null,
-            },
-            update: {
-              assignedById: admin.id,
-              ...capabilities,
-              inheritChildren,
-              isOverride,
-              expiresAt: expiryDate,
-              revokedAt: null,
-            },
+    const existingBulkPerms = await prisma.driveFolderPermission.findMany({
+      where: {
+        workspaceId,
+        userId: { in: users.map((u) => u.id) },
+        folderId: { in: folders.map((f) => f.id) },
+      },
+      select: { id: true, folderId: true, userId: true },
+    });
+    const existingBulkIdByPair = new Map(
+      existingBulkPerms.map((p) => [`${p.folderId}::${p.userId}`, p.id])
+    );
+
+    const bulkUpdateIds: string[] = [];
+    const bulkCreatePayloads: Array<{
+      workspaceId: string;
+      clientId: string;
+      folderId: string;
+      userId: string;
+      assignedById: string;
+      canView: boolean;
+      canUpload: boolean;
+      canEdit: boolean;
+      canDownload: boolean;
+      canDelete: boolean;
+      canShare: boolean;
+      inheritChildren: boolean;
+      isOverride: boolean;
+      expiresAt: Date | null;
+      revokedAt: null;
+    }> = [];
+
+    for (const user of users) {
+      for (const folder of folders) {
+        const existingId = existingBulkIdByPair.get(`${folder.id}::${user.id}`);
+        if (existingId) {
+          bulkUpdateIds.push(existingId);
+        } else {
+          bulkCreatePayloads.push({
+            workspaceId,
+            clientId: folder.clientId,
+            folderId: folder.id,
+            userId: user.id,
+            assignedById: admin.id,
+            ...capabilities,
+            inheritChildren,
+            isOverride,
+            expiresAt: expiryDate,
+            revokedAt: null,
           });
         }
+      }
+    }
+
+    await prisma.$transaction(async (tx) => {
+      if (bulkUpdateIds.length > 0) {
+        await tx.driveFolderPermission.updateMany({
+          where: { id: { in: bulkUpdateIds } },
+          data: {
+            assignedById: admin.id,
+            ...capabilities,
+            inheritChildren,
+            isOverride,
+            expiresAt: expiryDate,
+            revokedAt: null,
+          },
+        });
+      }
+      if (bulkCreatePayloads.length > 0) {
+        await tx.driveFolderPermission.createMany({
+          data: bulkCreatePayloads,
+          skipDuplicates: true,
+        });
       }
     });
 

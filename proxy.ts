@@ -12,7 +12,8 @@ export async function proxy(request: NextRequest) {
     pathname.startsWith('/admin') ||
     pathname.startsWith('/finance') ||
     pathname.startsWith('/hr') ||
-    pathname.startsWith('/analytics')
+    pathname.startsWith('/analytics') ||
+    pathname.startsWith('/marketing')
   ) {
     if (!session) {
       const loginUrl = new URL('/login', request.url);
@@ -43,5 +44,7 @@ export const config = {
     '/hr/:path*',
     '/analytics',
     '/analytics/:path*',
+    '/marketing',
+    '/marketing/:path*',
   ],
 };

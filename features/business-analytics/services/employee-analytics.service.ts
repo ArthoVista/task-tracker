@@ -99,12 +99,8 @@ async function loadWorkspaceEmployeeDataset(
         where: { project: { department: { workspaceId } } },
         select: {
           id: true,
-          code: true,
-          title: true,
           projectId: true,
-          project: { select: { name: true, departmentId: true } },
           assigneeId: true,
-          priority: true,
           status: true,
           dueDate: true,
           createdAt: true,
@@ -112,18 +108,10 @@ async function loadWorkspaceEmployeeDataset(
           updatedAt: true,
         },
       }),
-      prisma.taskHistory.findMany({
+      prisma.taskHistory.groupBy({
+        by: ['actorId'],
         where: { task: { project: { department: { workspaceId } } } },
-        select: {
-          id: true,
-          taskId: true,
-          task: { select: { code: true, title: true } },
-          actorId: true,
-          action: true,
-          timestamp: true,
-        },
-        orderBy: { timestamp: 'desc' },
-        take: 1000,
+        _max: { timestamp: true },
       }),
     ]);
 
@@ -134,13 +122,13 @@ async function loadWorkspaceEmployeeDataset(
       : { isoDate: null, ms: null };
     return {
       id: t.id,
-      code: t.code,
-      title: t.title,
+      code: '',
+      title: '',
       projectId: t.projectId,
-      projectName: t.project.name,
-      departmentId: t.project.departmentId,
+      projectName: '',
+      departmentId: '',
       assigneeId: t.assigneeId,
-      priority: t.priority,
+      priority: '',
       status: t.status,
       dueDate: t.dueDate,
       createdIsoDate: created.isoDate,
@@ -151,16 +139,18 @@ async function loadWorkspaceEmployeeDataset(
     };
   });
 
-  const rawHistories: RawAnalyticsTaskHistoryRow[] = taskHistories.map((h) => ({
-    id: h.id,
-    taskId: h.taskId,
-    taskCode: h.task.code,
-    taskTitle: h.task.title,
-    actorId: h.actorId,
-    action: h.action,
-    timestamp: h.timestamp,
-    isoDate: parseIsoDateAndMs(h.timestamp, timezone).isoDate,
-  }));
+  const rawHistories: RawAnalyticsTaskHistoryRow[] = taskHistories
+    .filter((h) => Boolean(h._max.timestamp))
+    .map((h) => ({
+      id: h.actorId,
+      taskId: '',
+      taskCode: '',
+      taskTitle: '',
+      actorId: h.actorId,
+      action: '',
+      timestamp: h._max.timestamp!,
+      isoDate: parseIsoDateAndMs(h._max.timestamp!, timezone).isoDate,
+    }));
 
   return {
     employees: users.map((u) => ({
@@ -234,21 +224,175 @@ export async function queryEmployeeDetailAnalytics(params: {
 }): Promise<EmployeeDetailAnalyticsDTO> {
   const { user, context, employeeId, dateRange } = params;
   const defaults = await resolveAnalyticsWorkspaceDefaults(context.workspaceId);
-  const dataset = await loadWorkspaceEmployeeDataset(
-    context.workspaceId,
-    defaults.timezone
-  );
+
+  const [employee, projects, tasks, taskHistories] = await Promise.all([
+    prisma.user.findFirst({
+      where: { id: employeeId, workspaceId: context.workspaceId, deletedAt: null },
+      select: {
+        id: true,
+        name: true,
+        employeeCode: true,
+        roleTitle: true,
+        departmentId: true,
+        department: { select: { name: true, isActive: true } },
+        teamId: true,
+        team: { select: { name: true, isActive: true } },
+        employmentType: true,
+        status: true,
+        deletedAt: true,
+        offboardedAt: true,
+        joinedDate: true,
+        createdAt: true,
+      },
+    }),
+    prisma.project.findMany({
+      where: {
+        department: { workspaceId: context.workspaceId },
+        OR: [
+          { members: { some: { userId: employeeId } } },
+          { tasks: { some: { assigneeId: employeeId } } },
+        ],
+      },
+      select: {
+        id: true,
+        code: true,
+        name: true,
+        status: true,
+        departmentId: true,
+        members: {
+          where: { userId: employeeId },
+          select: { userId: true, projectRole: true },
+        },
+      },
+    }),
+    prisma.task.findMany({
+      where: {
+        assigneeId: employeeId,
+        project: { department: { workspaceId: context.workspaceId } },
+      },
+      select: {
+        id: true,
+        code: true,
+        title: true,
+        projectId: true,
+        project: { select: { name: true, departmentId: true } },
+        assigneeId: true,
+        priority: true,
+        status: true,
+        dueDate: true,
+        createdAt: true,
+        completedAt: true,
+        updatedAt: true,
+      },
+    }),
+    prisma.taskHistory.findMany({
+      where: {
+        actorId: employeeId,
+        task: { project: { department: { workspaceId: context.workspaceId } } },
+      },
+      select: {
+        id: true,
+        taskId: true,
+        task: { select: { code: true, title: true } },
+        actorId: true,
+        action: true,
+        timestamp: true,
+      },
+      orderBy: { timestamp: 'desc' },
+      take: 25,
+    }),
+  ]);
+
+  if (!employee) {
+    throw new AuthError(
+      'Employee record not found in your workspace.',
+      404
+    );
+  }
+
   const todayIso = toIsoDateInTimezone(new Date(), defaults.timezone);
+  const rawTasks: RawAnalyticsTaskRow[] = tasks.map((t) => {
+    const created = parseIsoDateAndMs(t.createdAt, defaults.timezone);
+    const completed = t.completedAt
+      ? parseIsoDateAndMs(t.completedAt, defaults.timezone)
+      : { isoDate: null, ms: null };
+    return {
+      id: t.id,
+      code: t.code,
+      title: t.title,
+      projectId: t.projectId,
+      projectName: t.project.name,
+      departmentId: t.project.departmentId,
+      assigneeId: t.assigneeId,
+      priority: t.priority,
+      status: t.status,
+      dueDate: t.dueDate,
+      createdIsoDate: created.isoDate,
+      createdAtMs: created.ms,
+      completedIsoDate: completed.isoDate,
+      completedAtMs: completed.ms,
+      updatedIsoDate: toIsoDateInTimezone(t.updatedAt, defaults.timezone),
+    };
+  });
+
+  const rawHistories: RawAnalyticsTaskHistoryRow[] = taskHistories.map((h) => ({
+    id: h.id,
+    taskId: h.taskId,
+    taskCode: h.task.code,
+    taskTitle: h.task.title,
+    actorId: h.actorId,
+    action: h.action,
+    timestamp: h.timestamp,
+    isoDate: parseIsoDateAndMs(h.timestamp, defaults.timezone).isoDate,
+  }));
 
   const summary = computeEmployeeAnalytics({
-    ...dataset,
+    employees: [
+      {
+        id: employee.id,
+        name: employee.name,
+        employeeCode: employee.employeeCode,
+        roleTitle: employee.roleTitle,
+        departmentId: employee.departmentId,
+        departmentName: employee.department.name,
+        teamId: employee.teamId,
+        teamName: employee.team?.name ?? null,
+        employmentType: employee.employmentType,
+        status: employee.status,
+        deletedAt: employee.deletedAt,
+        offboardedAt: employee.offboardedAt,
+        joinedDate: employee.joinedDate,
+        createdIsoDate: toIsoDateInTimezone(employee.createdAt, defaults.timezone),
+      },
+    ],
+    departments: [
+      {
+        id: employee.departmentId,
+        name: employee.department.name,
+        isActive: employee.department.isActive,
+      },
+    ],
+    teams: employee.teamId && employee.team
+      ? [
+          {
+            id: employee.teamId,
+            name: employee.team.name,
+            departmentId: employee.departmentId,
+            departmentName: employee.department.name,
+            isActive: employee.team.isActive,
+          },
+        ]
+      : [],
+    projects,
+    tasks: rawTasks,
+    taskHistories: rawHistories,
     dateRange,
     todayIso,
     hasHrPortalAccess: checkUserHrPortalAccess(user),
     canExportReports: context.confidentialBoundaries.canExportReports,
   });
 
-  const employeeRow = summary.employees.find((e) => e.employeeId === employeeId);
+  const employeeRow = summary.employees[0];
   if (!employeeRow) {
     throw new AuthError(
       'Employee record not found in your workspace.',
@@ -258,9 +402,9 @@ export async function queryEmployeeDetailAnalytics(params: {
 
   return computeEmployeeDetailAnalytics({
     employeeRow,
-    projects: dataset.projects,
-    tasks: dataset.tasks,
-    taskHistories: dataset.taskHistories,
+    projects,
+    tasks: rawTasks,
+    taskHistories: rawHistories,
     dateRange,
     todayIso,
   });

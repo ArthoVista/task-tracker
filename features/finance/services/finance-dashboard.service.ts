@@ -119,153 +119,21 @@ export function buildOverviewSummaryCards(
   ];
 }
 
-export async function loadFinanceOverviewData(
-  context: FinanceAccessContextDTO
-): Promise<FinanceOverviewDTO> {
-  return measurePerf(
-    'finance:overview',
-    async () => {
-      const profile = await getOrInitializeFinanceProfile(context.workspaceId);
-  const razorpayStatus = inspectRazorpayConfig();
-  const todayDate = getTodayIsoDateInTimezone(profile.timezone);
-  const monthStart = new Date(
-    Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)
-  );
+export interface FinanceOverviewInstallmentMetricInput {
+  id: string;
+  amount: string;
+  dueDate: string;
+  scheduleStatus: 'ACTIVE' | 'PARTIALLY_PAID' | 'COMPLETED';
+  verifiedManualPaise: number;
+  pendingManualPaise: number;
+  verifiedGatewayPaise: number;
+  processedRefundsPaise: number;
+}
 
-  const [
-    activeFinanceUsersCount,
-    pendingVerificationCount,
-    scheduleRows,
-    gatewayTxRows,
-    linkRows,
-    refundRows,
-    reconciliationOpenCount,
-    milestoneRows,
-    reminderJobRows,
-    contractRows,
-    auditRows,
-  ] = await Promise.all([
-    prisma.financeModuleAccess.count({
-      where: { workspaceId: context.workspaceId, isActive: true },
-    }),
-    prisma.manualPaymentRecord.count({
-      where: {
-        workspaceId: context.workspaceId,
-        verificationStatus: 'PENDING_VERIFICATION',
-      },
-    }),
-    prisma.paymentSchedule.findMany({
-      where: { workspaceId: context.workspaceId },
-      include: {
-        client: { select: { name: true, code: true, industry: true } },
-        project: { select: { name: true } },
-        assignedEmployee: { select: { name: true } },
-        createdBy: { select: { name: true } },
-        installments: {
-          orderBy: { sequenceNumber: 'asc' },
-          include: {
-            manualPayments: {
-              select: { amount: true, verificationStatus: true },
-            },
-            transactions: {
-              select: { amount: true, gatewayStatus: true },
-            },
-            refunds: {
-              select: { amount: true, status: true },
-            },
-          },
-        },
-        manualPayments: {
-          select: { amount: true, verificationStatus: true },
-        },
-        transactions: {
-          select: { amount: true, gatewayStatus: true },
-        },
-        refunds: {
-          select: { amount: true, status: true },
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-    }),
-    prisma.paymentTransaction.findMany({
-      where: { workspaceId: context.workspaceId },
-      select: { amount: true, gatewayStatus: true, capturedAt: true, createdAt: true },
-    }),
-    prisma.financePaymentLink.findMany({
-      where: { workspaceId: context.workspaceId },
-      select: { status: true },
-    }),
-    prisma.paymentRefund.findMany({
-      where: { workspaceId: context.workspaceId },
-      select: { amount: true, status: true },
-    }),
-    prisma.paymentReconciliationIssue.count({
-      where: {
-        workspaceId: context.workspaceId,
-        status: { in: ['OPEN', 'INVESTIGATING'] },
-      },
-    }),
-    prisma.projectMilestone.findMany({
-      where: { workspaceId: context.workspaceId },
-      select: { status: true, releaseState: true },
-    }),
-    prisma.financeReminderJob.findMany({
-      where: { workspaceId: context.workspaceId },
-      select: { status: true },
-    }),
-    prisma.financeContract.findMany({
-      where: { workspaceId: context.workspaceId },
-      select: {
-        status: true,
-        contractValue: true,
-        mismatchResolved: true,
-        paymentSchedule: { select: { totalAmount: true, currency: true } },
-        currency: true,
-      },
-    }),
-    prisma.auditLog.findMany({
-      where: {
-        targetType: {
-          in: [
-            'FINANCE_PROFILE',
-            'FINANCE_ACCESS',
-            'PAYMENT_SCHEDULE',
-            'PAYMENT_INSTALLMENT',
-            'MANUAL_PAYMENT',
-            'FINANCE_PAYMENT_LINK',
-            'PAYMENT_TRANSACTION',
-            'PAYMENT_REFUND',
-            'RECONCILIATION_ISSUE',
-            'PAYMENT_GATEWAY',
-            'PROJECT_MILESTONE',
-            'FINANCE_COLLECTION',
-            'FINANCE_REMINDER',
-            'REMINDER_SETTINGS',
-            'CLIENT_COMM_PREF',
-            'FINANCE_CONTRACT',
-            'FINANCE_CONTRACT_TEMPLATE',
-            'FINANCE_REPORT',
-          ],
-        },
-      },
-      orderBy: { createdAt: 'desc' },
-      take: 14,
-      select: {
-        id: true,
-        action: true,
-        targetType: true,
-        targetId: true,
-        targetLabel: true,
-        actorName: true,
-        actorEmail: true,
-        actorRole: true,
-        createdAt: true,
-      },
-    }),
-  ]);
-
-  let nonCancelledSchedulesCount = 0;
-  let totalDealPaise = 0;
+export function computeFinanceOverviewInstallmentRollup(
+  installments: FinanceOverviewInstallmentMetricInput[],
+  todayDate: string
+) {
   let totalReceivedPaise = 0;
   let manualReceivedPaise = 0;
   let overduePaise = 0;
@@ -277,215 +145,552 @@ export async function loadFinanceOverviewData(
   let dueTodayCount = 0;
   let dueNext7DaysCount = 0;
 
-  for (const sch of scheduleRows) {
-    if (sch.status === 'CANCELLED' || sch.status === 'DRAFT') {
-      continue;
+  for (const inst of installments) {
+    const scheduledPaise = parseDecimalToPaise(inst.amount);
+    const instNetPaid = Math.max(
+      0,
+      inst.verifiedManualPaise +
+        inst.verifiedGatewayPaise -
+        inst.processedRefundsPaise
+    );
+
+    manualReceivedPaise += inst.verifiedManualPaise;
+    totalReceivedPaise += instNetPaid;
+
+    const calc = deriveInstallmentCalculation({
+      scheduledPaise,
+      verifiedPaidPaise: instNetPaid,
+      pendingPaise: inst.pendingManualPaise,
+      scheduleStatus: inst.scheduleStatus,
+      dueDate: inst.dueDate,
+      todayDate,
+    });
+
+    if (calc.overduePaise > 0) {
+      overdueCount += 1;
+      overduePaise += calc.overduePaise;
     }
-    nonCancelledSchedulesCount += 1;
-    totalDealPaise += parseDecimalToPaise(sch.totalAmount.toString());
+    if (calc.remainingPaise > 0) {
+      const delta = diffIsoDays(todayDate, inst.dueDate);
+      if (delta === 0) dueTodayCount += 1;
+      if (delta >= 0 && delta <= 7) dueNext7DaysCount += 1;
+    }
 
-    for (const inst of sch.installments) {
-      const scheduledPaise = parseDecimalToPaise(inst.amount.toString());
-      let verifiedManual = 0;
-      let pendingManual = 0;
-
-      for (const p of inst.manualPayments) {
-        const pPaise = parseDecimalToPaise(p.amount.toString());
-        if (p.verificationStatus === 'VERIFIED') verifiedManual += pPaise;
-        else if (p.verificationStatus === 'PENDING_VERIFICATION')
-          pendingManual += pPaise;
-      }
-
-      const verifiedGateway = inst.transactions
-        .filter((t) => t.gatewayStatus === 'CAPTURED')
-        .reduce((s, t) => s + parseDecimalToPaise(t.amount.toString()), 0);
-      const processedRefunds = inst.refunds
-        .filter((r) => r.status === 'PROCESSED')
-        .reduce((s, r) => s + parseDecimalToPaise(r.amount.toString()), 0);
-
-      const instNetPaid = Math.max(
-        0,
-        verifiedManual + verifiedGateway - processedRefunds
-      );
-
-      manualReceivedPaise += verifiedManual;
-      totalReceivedPaise += instNetPaid;
-
-      const calc = deriveInstallmentCalculation({
-        scheduledPaise,
-        verifiedPaidPaise: instNetPaid,
-        pendingPaise: pendingManual,
-        scheduleStatus: sch.status as 'ACTIVE' | 'PARTIALLY_PAID' | 'COMPLETED',
-        dueDate: inst.dueDate,
-        todayDate,
-      });
-
-      if (calc.overduePaise > 0) {
-        overdueCount += 1;
-        overduePaise += calc.overduePaise;
-      }
-      if (calc.remainingPaise > 0) {
-        const delta = diffIsoDays(todayDate, inst.dueDate);
-        if (delta === 0) dueTodayCount += 1;
-        if (delta >= 0 && delta <= 7) dueNext7DaysCount += 1;
-      }
-
-      if (calc.effectiveStatus === 'UPCOMING' || calc.effectiveStatus === 'DUE') {
-        upcomingCount += 1;
-        upcomingPaise += calc.remainingPaise;
-      } else if (calc.effectiveStatus === 'PARTIALLY_PAID') {
-        partiallyPaidCount += 1;
-        partiallyPaidRemainingPaise += calc.remainingPaise;
-      }
+    if (calc.effectiveStatus === 'UPCOMING' || calc.effectiveStatus === 'DUE') {
+      upcomingCount += 1;
+      upcomingPaise += calc.remainingPaise;
+    } else if (calc.effectiveStatus === 'PARTIALLY_PAID') {
+      partiallyPaidCount += 1;
+      partiallyPaidRemainingPaise += calc.remainingPaise;
     }
   }
 
-  let onlineReceivedPaise = 0;
-  let onlineThisMonthPaise = 0;
-  let failedGatewayCount = 0;
-  for (const gt of gatewayTxRows) {
-    if (gt.gatewayStatus === 'CAPTURED') {
-      const amt = parseDecimalToPaise(gt.amount.toString());
-      onlineReceivedPaise += amt;
-      const capDate = gt.capturedAt ?? gt.createdAt;
-      if (capDate >= monthStart) {
-        onlineThisMonthPaise += amt;
-      }
-    } else if (gt.gatewayStatus === 'FAILED') {
-      failedGatewayCount += 1;
-    }
-  }
-
-  const pendingLinksCount = linkRows.filter(
-    (l) => l.status === 'CREATED' || l.status === 'PARTIALLY_PAID'
-  ).length;
-  const expiredLinksCount = linkRows.filter(
-    (l) => l.status === 'EXPIRED'
-  ).length;
-  const refundsPendingCount = refundRows.filter(
-    (r) =>
-      r.status === 'REQUESTED' ||
-      r.status === 'APPROVED' ||
-      r.status === 'PROCESSING'
-  ).length;
-  const refundsProcessedPaise = refundRows
-    .filter((r) => r.status === 'PROCESSED')
-    .reduce((s, r) => s + parseDecimalToPaise(r.amount.toString()), 0);
-
-  const outstandingPaise = Math.max(0, totalDealPaise - totalReceivedPaise);
-
-  const summaryCards = buildOverviewSummaryCards({
-    profile,
-    schedulesCount: nonCancelledSchedulesCount,
-    totalDealPaise,
+  return {
     totalReceivedPaise,
-    onlineReceivedPaise,
-    onlineThisMonthPaise,
     manualReceivedPaise,
-    outstandingPaise,
     overduePaise,
     overdueCount,
     upcomingCount,
     upcomingPaise,
     partiallyPaidCount,
     partiallyPaidRemainingPaise,
-    pendingLinksCount,
-    expiredLinksCount,
-    failedGatewayCount,
-    refundsPendingCount,
-    refundsProcessedPaise,
-    reconciliationOpenCount,
-  });
-
-  const recentSchedules: PaymentScheduleSummaryDTO[] = scheduleRows
-    .slice(0, 5)
-    .map((row) =>
-      serializePaymentScheduleSummary(row, profile.currencyFormat)
-    );
-
-  const recentEvents: FinanceActivityEventDTO[] = auditRows.map((row) => ({
-    id: row.id,
-    action: row.action,
-    targetType: row.targetType,
-    targetId: row.targetId,
-    targetLabel: row.targetLabel,
-    actorName: row.actorName,
-    actorEmail: row.actorEmail,
-    actorRole: row.actorRole,
-    createdAt: row.createdAt.toISOString(),
-  }));
-
-  const milestoneMetrics = {
-    total: milestoneRows.length,
-    paymentPending: milestoneRows.filter(
-      (m) => m.status === 'PAYMENT_PENDING' || m.releaseState === 'BLOCKED'
-    ).length,
-    readyForRelease: milestoneRows.filter(
-      (m) => m.releaseState === 'READY' || m.status === 'READY_FOR_RELEASE'
-    ).length,
-    released: milestoneRows.filter(
-      (m) => m.releaseState === 'RELEASED' || m.releaseState === 'OVERRIDDEN'
-    ).length,
-    onHold: milestoneRows.filter((m) => m.status === 'ON_HOLD').length,
-  };
-
-  const currency = profile.defaultCurrency || 'INR';
-  const collectionMetrics = {
-    totalOutstandingDisplay: formatCurrencyPaise(
-      outstandingPaise,
-      currency,
-      profile.currencyFormat
-    ),
-    totalOverdueDisplay: formatCurrencyPaise(
-      overduePaise,
-      currency,
-      profile.currencyFormat
-    ),
     dueTodayCount,
     dueNext7DaysCount,
-    remindersSentCount: reminderJobRows.filter((r) =>
-      ['SENT', 'ACCEPTED', 'DELIVERED', 'READ'].includes(r.status)
-    ).length,
-    remindersFailedCount: reminderJobRows.filter((r) => r.status === 'FAILED')
-      .length,
   };
+}
 
-  const activeContractValuePaise = contractRows
-    .filter((c) => c.status === 'ACTIVE')
-    .reduce((s, c) => s + parseDecimalToPaise(c.contractValue.toString()), 0);
-  const mismatchCount = contractRows.filter((c) => {
-    if (c.mismatchResolved || !c.paymentSchedule) return false;
-    const cv = parseDecimalToPaise(c.contractValue.toString());
-    const sv = parseDecimalToPaise(c.paymentSchedule.totalAmount.toString());
-    return cv !== sv || c.currency !== c.paymentSchedule.currency;
-  }).length;
-  const contractMetrics = {
-    totalContracts: contractRows.length,
-    pendingReviewCount: contractRows.filter((c) => c.status === 'PENDING_REVIEW')
-      .length,
-    activeContractsCount: contractRows.filter((c) => c.status === 'ACTIVE')
-      .length,
-    activeContractValueDisplay: formatCurrencyPaise(
-      activeContractValuePaise,
-      currency,
-      profile.currencyFormat
-    ),
-    mismatchCount,
-  };
+export async function loadFinanceOverviewData(
+  context: FinanceAccessContextDTO
+): Promise<FinanceOverviewDTO> {
+  return measurePerf(
+    'finance:overview',
+    async () => {
+      const profile = await getOrInitializeFinanceProfile(context.workspaceId);
+      const razorpayStatus = inspectRazorpayConfig();
+      const todayDate = getTodayIsoDateInTimezone(profile.timezone);
+      const monthStart = new Date(
+        Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), 1)
+      );
 
-  return {
-    context,
-    profile,
-    razorpayStatus,
-    summaryCards,
-    activeFinanceUsersCount,
-    pendingVerificationCount,
-    milestoneMetrics,
-    collectionMetrics,
-    contractMetrics,
-    recentSchedules,
-    recentEvents,
-  };
+      const nonCancelledScheduleFilter = {
+        notIn: ['CANCELLED' as const, 'DRAFT' as const],
+      };
+
+      const [
+        activeFinanceUsersCount,
+        pendingVerificationCount,
+        scheduleSummaryAgg,
+        recentScheduleRows,
+        installmentRows,
+        manualInstallmentGroups,
+        txInstallmentGroups,
+        refundInstallmentGroups,
+        capturedGatewayTotalAgg,
+        capturedGatewayMonthAgg,
+        failedGatewayCount,
+        linkGroups,
+        refundGroups,
+        reconciliationOpenCount,
+        milestoneGroups,
+        reminderJobGroups,
+        contractGroups,
+        mismatchCandidateContracts,
+        auditRows,
+      ] = await Promise.all([
+        prisma.financeModuleAccess.count({
+          where: { workspaceId: context.workspaceId, isActive: true },
+        }),
+        prisma.manualPaymentRecord.count({
+          where: {
+            workspaceId: context.workspaceId,
+            verificationStatus: 'PENDING_VERIFICATION',
+          },
+        }),
+        prisma.paymentSchedule.aggregate({
+          where: {
+            workspaceId: context.workspaceId,
+            status: nonCancelledScheduleFilter,
+          },
+          _count: { _all: true },
+          _sum: { totalAmount: true },
+        }),
+        prisma.paymentSchedule.findMany({
+          where: { workspaceId: context.workspaceId },
+          include: {
+            client: { select: { name: true, code: true, industry: true } },
+            project: { select: { name: true } },
+            assignedEmployee: { select: { name: true } },
+            createdBy: { select: { name: true } },
+            installments: {
+              orderBy: { sequenceNumber: 'asc' },
+              include: {
+                manualPayments: {
+                  select: { amount: true, verificationStatus: true },
+                },
+                transactions: {
+                  select: { amount: true, gatewayStatus: true },
+                },
+                refunds: {
+                  select: { amount: true, status: true },
+                },
+              },
+            },
+            manualPayments: {
+              select: { amount: true, verificationStatus: true },
+            },
+            transactions: {
+              select: { amount: true, gatewayStatus: true },
+            },
+            refunds: {
+              select: { amount: true, status: true },
+            },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 5,
+        }),
+        prisma.paymentInstallment.findMany({
+          where: {
+            workspaceId: context.workspaceId,
+            paymentSchedule: { status: nonCancelledScheduleFilter },
+          },
+          select: {
+            id: true,
+            amount: true,
+            dueDate: true,
+            paymentSchedule: { select: { status: true } },
+          },
+        }),
+        prisma.manualPaymentRecord.groupBy({
+          by: ['paymentInstallmentId', 'verificationStatus'],
+          where: {
+            workspaceId: context.workspaceId,
+            verificationStatus: { in: ['VERIFIED', 'PENDING_VERIFICATION'] },
+            paymentSchedule: { status: nonCancelledScheduleFilter },
+          },
+          _sum: { amount: true },
+        }),
+        prisma.paymentTransaction.groupBy({
+          by: ['paymentInstallmentId'],
+          where: {
+            workspaceId: context.workspaceId,
+            gatewayStatus: 'CAPTURED',
+            paymentSchedule: { status: nonCancelledScheduleFilter },
+          },
+          _sum: { amount: true },
+        }),
+        prisma.paymentRefund.groupBy({
+          by: ['paymentInstallmentId'],
+          where: {
+            workspaceId: context.workspaceId,
+            status: 'PROCESSED',
+            paymentSchedule: { status: nonCancelledScheduleFilter },
+          },
+          _sum: { amount: true },
+        }),
+        prisma.paymentTransaction.aggregate({
+          where: {
+            workspaceId: context.workspaceId,
+            gatewayStatus: 'CAPTURED',
+          },
+          _sum: { amount: true },
+        }),
+        prisma.paymentTransaction.aggregate({
+          where: {
+            workspaceId: context.workspaceId,
+            gatewayStatus: 'CAPTURED',
+            OR: [
+              { capturedAt: { gte: monthStart } },
+              { capturedAt: null, createdAt: { gte: monthStart } },
+            ],
+          },
+          _sum: { amount: true },
+        }),
+        prisma.paymentTransaction.count({
+          where: {
+            workspaceId: context.workspaceId,
+            gatewayStatus: 'FAILED',
+          },
+        }),
+        prisma.financePaymentLink.groupBy({
+          by: ['status'],
+          where: {
+            workspaceId: context.workspaceId,
+            status: { in: ['CREATED', 'PARTIALLY_PAID', 'EXPIRED'] },
+          },
+          _count: { _all: true },
+        }),
+        prisma.paymentRefund.groupBy({
+          by: ['status'],
+          where: {
+            workspaceId: context.workspaceId,
+            status: {
+              in: ['REQUESTED', 'APPROVED', 'PROCESSING', 'PROCESSED'],
+            },
+          },
+          _count: { _all: true },
+          _sum: { amount: true },
+        }),
+        prisma.paymentReconciliationIssue.count({
+          where: {
+            workspaceId: context.workspaceId,
+            status: { in: ['OPEN', 'INVESTIGATING'] },
+          },
+        }),
+        prisma.projectMilestone.groupBy({
+          by: ['status', 'releaseState'],
+          where: { workspaceId: context.workspaceId },
+          _count: { _all: true },
+        }),
+        prisma.financeReminderJob.groupBy({
+          by: ['status'],
+          where: {
+            workspaceId: context.workspaceId,
+            status: {
+              in: ['SENT', 'ACCEPTED', 'DELIVERED', 'READ', 'FAILED'],
+            },
+          },
+          _count: { _all: true },
+        }),
+        prisma.financeContract.groupBy({
+          by: ['status'],
+          where: { workspaceId: context.workspaceId },
+          _count: { _all: true },
+          _sum: { contractValue: true },
+        }),
+        prisma.financeContract.findMany({
+          where: {
+            workspaceId: context.workspaceId,
+            mismatchResolved: false,
+            paymentScheduleId: { not: null },
+          },
+          select: {
+            contractValue: true,
+            currency: true,
+            paymentSchedule: { select: { totalAmount: true, currency: true } },
+          },
+        }),
+        prisma.auditLog.findMany({
+          where: {
+            targetType: {
+              in: [
+                'FINANCE_PROFILE',
+                'FINANCE_ACCESS',
+                'PAYMENT_SCHEDULE',
+                'PAYMENT_INSTALLMENT',
+                'MANUAL_PAYMENT',
+                'FINANCE_PAYMENT_LINK',
+                'PAYMENT_TRANSACTION',
+                'PAYMENT_REFUND',
+                'RECONCILIATION_ISSUE',
+                'PAYMENT_GATEWAY',
+                'PROJECT_MILESTONE',
+                'FINANCE_COLLECTION',
+                'FINANCE_REMINDER',
+                'REMINDER_SETTINGS',
+                'CLIENT_COMM_PREF',
+                'FINANCE_CONTRACT',
+                'FINANCE_CONTRACT_TEMPLATE',
+                'FINANCE_REPORT',
+              ],
+            },
+            OR: [
+              { actor: { workspaceId: context.workspaceId } },
+              ...(context.workspaceId === 'default' ? [{ actorId: null }] : []),
+            ],
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 14,
+          select: {
+            id: true,
+            action: true,
+            targetType: true,
+            targetId: true,
+            targetLabel: true,
+            actorName: true,
+            actorEmail: true,
+            actorRole: true,
+            createdAt: true,
+          },
+        }),
+      ]);
+
+      const nonCancelledSchedulesCount = scheduleSummaryAgg._count._all;
+      const totalDealPaise = parseDecimalToPaise(
+        scheduleSummaryAgg._sum.totalAmount?.toString() ?? '0'
+      );
+
+      const verifiedManualMap = new Map<string, number>();
+      const pendingManualMap = new Map<string, number>();
+      for (const g of manualInstallmentGroups) {
+        const amt = parseDecimalToPaise(g._sum.amount?.toString() ?? '0');
+        if (g.verificationStatus === 'VERIFIED') {
+          verifiedManualMap.set(
+            g.paymentInstallmentId,
+            (verifiedManualMap.get(g.paymentInstallmentId) ?? 0) + amt
+          );
+        } else if (g.verificationStatus === 'PENDING_VERIFICATION') {
+          pendingManualMap.set(
+            g.paymentInstallmentId,
+            (pendingManualMap.get(g.paymentInstallmentId) ?? 0) + amt
+          );
+        }
+      }
+
+      const gatewayMap = new Map<string, number>(
+        txInstallmentGroups.map((g) => [
+          g.paymentInstallmentId,
+          parseDecimalToPaise(g._sum.amount?.toString() ?? '0'),
+        ])
+      );
+      const refundMap = new Map<string, number>(
+        refundInstallmentGroups.map((g) => [
+          g.paymentInstallmentId,
+          parseDecimalToPaise(g._sum.amount?.toString() ?? '0'),
+        ])
+      );
+
+      const rollup = computeFinanceOverviewInstallmentRollup(
+        installmentRows.map((inst) => ({
+          id: inst.id,
+          amount: inst.amount.toString(),
+          dueDate: inst.dueDate,
+          scheduleStatus: inst.paymentSchedule.status as
+            | 'ACTIVE'
+            | 'PARTIALLY_PAID'
+            | 'COMPLETED',
+          verifiedManualPaise: verifiedManualMap.get(inst.id) ?? 0,
+          pendingManualPaise: pendingManualMap.get(inst.id) ?? 0,
+          verifiedGatewayPaise: gatewayMap.get(inst.id) ?? 0,
+          processedRefundsPaise: refundMap.get(inst.id) ?? 0,
+        })),
+        todayDate
+      );
+
+      const onlineReceivedPaise = parseDecimalToPaise(
+        capturedGatewayTotalAgg._sum.amount?.toString() ?? '0'
+      );
+      const onlineThisMonthPaise = parseDecimalToPaise(
+        capturedGatewayMonthAgg._sum.amount?.toString() ?? '0'
+      );
+
+      let pendingLinksCount = 0;
+      let expiredLinksCount = 0;
+      for (const lg of linkGroups) {
+        if (lg.status === 'CREATED' || lg.status === 'PARTIALLY_PAID') {
+          pendingLinksCount += lg._count._all;
+        } else if (lg.status === 'EXPIRED') {
+          expiredLinksCount += lg._count._all;
+        }
+      }
+
+      let refundsPendingCount = 0;
+      let refundsProcessedPaise = 0;
+      for (const rg of refundGroups) {
+        if (
+          rg.status === 'REQUESTED' ||
+          rg.status === 'APPROVED' ||
+          rg.status === 'PROCESSING'
+        ) {
+          refundsPendingCount += rg._count._all;
+        } else if (rg.status === 'PROCESSED') {
+          refundsProcessedPaise += parseDecimalToPaise(
+            rg._sum.amount?.toString() ?? '0'
+          );
+        }
+      }
+
+      const outstandingPaise = Math.max(
+        0,
+        totalDealPaise - rollup.totalReceivedPaise
+      );
+
+      const summaryCards = buildOverviewSummaryCards({
+        profile,
+        schedulesCount: nonCancelledSchedulesCount,
+        totalDealPaise,
+        totalReceivedPaise: rollup.totalReceivedPaise,
+        onlineReceivedPaise,
+        onlineThisMonthPaise,
+        manualReceivedPaise: rollup.manualReceivedPaise,
+        outstandingPaise,
+        overduePaise: rollup.overduePaise,
+        overdueCount: rollup.overdueCount,
+        upcomingCount: rollup.upcomingCount,
+        upcomingPaise: rollup.upcomingPaise,
+        partiallyPaidCount: rollup.partiallyPaidCount,
+        partiallyPaidRemainingPaise: rollup.partiallyPaidRemainingPaise,
+        pendingLinksCount,
+        expiredLinksCount,
+        failedGatewayCount,
+        refundsPendingCount,
+        refundsProcessedPaise,
+        reconciliationOpenCount,
+      });
+
+      const recentSchedules: PaymentScheduleSummaryDTO[] =
+        recentScheduleRows.map((row) =>
+          serializePaymentScheduleSummary(row, profile.currencyFormat)
+        );
+
+      const recentEvents: FinanceActivityEventDTO[] = auditRows.map((row) => ({
+        id: row.id,
+        action: row.action,
+        targetType: row.targetType,
+        targetId: row.targetId,
+        targetLabel: row.targetLabel,
+        actorName: row.actorName,
+        actorEmail: row.actorEmail,
+        actorRole: row.actorRole,
+        createdAt: row.createdAt.toISOString(),
+      }));
+
+      let milestoneTotal = 0;
+      let milestonePaymentPending = 0;
+      let milestoneReadyForRelease = 0;
+      let milestoneReleased = 0;
+      let milestoneOnHold = 0;
+      for (const mg of milestoneGroups) {
+        const count = mg._count._all;
+        milestoneTotal += count;
+        if (mg.status === 'PAYMENT_PENDING' || mg.releaseState === 'BLOCKED') {
+          milestonePaymentPending += count;
+        }
+        if (mg.releaseState === 'READY' || mg.status === 'READY_FOR_RELEASE') {
+          milestoneReadyForRelease += count;
+        }
+        if (
+          mg.releaseState === 'RELEASED' ||
+          mg.releaseState === 'OVERRIDDEN'
+        ) {
+          milestoneReleased += count;
+        }
+        if (mg.status === 'ON_HOLD') {
+          milestoneOnHold += count;
+        }
+      }
+      const milestoneMetrics = {
+        total: milestoneTotal,
+        paymentPending: milestonePaymentPending,
+        readyForRelease: milestoneReadyForRelease,
+        released: milestoneReleased,
+        onHold: milestoneOnHold,
+      };
+
+      let remindersSentCount = 0;
+      let remindersFailedCount = 0;
+      for (const jg of reminderJobGroups) {
+        if (['SENT', 'ACCEPTED', 'DELIVERED', 'READ'].includes(jg.status)) {
+          remindersSentCount += jg._count._all;
+        } else if (jg.status === 'FAILED') {
+          remindersFailedCount += jg._count._all;
+        }
+      }
+
+      const currency = profile.defaultCurrency || 'INR';
+      const collectionMetrics = {
+        totalOutstandingDisplay: formatCurrencyPaise(
+          outstandingPaise,
+          currency,
+          profile.currencyFormat
+        ),
+        totalOverdueDisplay: formatCurrencyPaise(
+          rollup.overduePaise,
+          currency,
+          profile.currencyFormat
+        ),
+        dueTodayCount: rollup.dueTodayCount,
+        dueNext7DaysCount: rollup.dueNext7DaysCount,
+        remindersSentCount,
+        remindersFailedCount,
+      };
+
+      let totalContracts = 0;
+      let pendingReviewCount = 0;
+      let activeContractsCount = 0;
+      let activeContractValuePaise = 0;
+      for (const cg of contractGroups) {
+        totalContracts += cg._count._all;
+        if (cg.status === 'PENDING_REVIEW') {
+          pendingReviewCount += cg._count._all;
+        } else if (cg.status === 'ACTIVE') {
+          activeContractsCount += cg._count._all;
+          activeContractValuePaise += parseDecimalToPaise(
+            cg._sum.contractValue?.toString() ?? '0'
+          );
+        }
+      }
+
+      const mismatchCount = mismatchCandidateContracts.filter((c) => {
+        if (!c.paymentSchedule) return false;
+        const cv = parseDecimalToPaise(c.contractValue.toString());
+        const sv = parseDecimalToPaise(c.paymentSchedule.totalAmount.toString());
+        return cv !== sv || c.currency !== c.paymentSchedule.currency;
+      }).length;
+      const contractMetrics = {
+        totalContracts,
+        pendingReviewCount,
+        activeContractsCount,
+        activeContractValueDisplay: formatCurrencyPaise(
+          activeContractValuePaise,
+          currency,
+          profile.currencyFormat
+        ),
+        mismatchCount,
+      };
+
+      return {
+        context,
+        profile,
+        razorpayStatus,
+        summaryCards,
+        activeFinanceUsersCount,
+        pendingVerificationCount,
+        milestoneMetrics,
+        collectionMetrics,
+        contractMetrics,
+        recentSchedules,
+        recentEvents,
+      };
     },
     'dashboard',
     { route: '/finance/overview' }

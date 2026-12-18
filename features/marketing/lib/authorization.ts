@@ -83,49 +83,72 @@ export function resolveMarketingAuthorizationForUser(
   };
 }
 
-export const resolveOptionalMarketingContextForCurrentUser = cache(
-  async (): Promise<{
-    user: AuthUser | null;
-    context: MarketingPortalContextDTO | null;
-    deniedReason: string | null;
-  }> => {
-    const user = await requireAuth();
-    if (!user) {
+export interface OptionalMarketingContextResult {
+  user: AuthUser | null;
+  context: MarketingPortalContextDTO | null;
+  deniedReason: string | null;
+}
+
+export async function resolveMarketingContextWithDeps(deps: {
+  getAuthUser: () => Promise<AuthUser | null>;
+  getWorkspaceName: (workspaceId: string) => Promise<string | null>;
+}): Promise<OptionalMarketingContextResult> {
+  let user: AuthUser | null = null;
+  try {
+    user = await deps.getAuthUser();
+  } catch (err) {
+    if (err instanceof AuthError && err.status === 401) {
       return { user: null, context: null, deniedReason: null };
     }
+    throw err;
+  }
 
-    const decision = resolveMarketingAuthorizationForUser(user, user.workspaceId);
-    if (!decision.authorized) {
-      return {
-        user,
-        context: null,
-        deniedReason: decision.message,
-      };
-    }
+  if (!user) {
+    return { user: null, context: null, deniedReason: null };
+  }
 
-    const ws = await prisma.workspaceSettings.findUnique({
-      where: { id: user.workspaceId },
-      select: { workspaceName: true },
-    });
-
+  const decision = resolveMarketingAuthorizationForUser(user, user.workspaceId);
+  if (!decision.authorized) {
     return {
       user,
-      context: {
-        workspaceId: user.workspaceId,
-        workspaceName: ws?.workspaceName ?? 'ArthoVista Workspace',
-        userId: user.id,
-        userName: user.name,
-        userEmail: user.email,
-        userInitials: user.initials,
-        avatarColor: user.avatarColor,
-        roleName: user.roleName,
-        isAdmin: Boolean(user.isAdmin || user.roleName === 'ADMIN'),
-        grantedPermissions: decision.grantedPermissions,
-        currency: 'INR',
-      },
-      deniedReason: null,
+      context: null,
+      deniedReason: decision.message,
     };
   }
+
+  const workspaceName = await deps.getWorkspaceName(user.workspaceId);
+
+  return {
+    user,
+    context: {
+      workspaceId: user.workspaceId,
+      workspaceName: workspaceName ?? 'ArthoVista Workspace',
+      userId: user.id,
+      userName: user.name,
+      userEmail: user.email,
+      userInitials: user.initials,
+      avatarColor: user.avatarColor,
+      roleName: user.roleName,
+      isAdmin: Boolean(user.isAdmin || user.roleName === 'ADMIN'),
+      grantedPermissions: decision.grantedPermissions,
+      currency: 'INR',
+    },
+    deniedReason: null,
+  };
+}
+
+export const resolveOptionalMarketingContextForCurrentUser = cache(
+  async (): Promise<OptionalMarketingContextResult> =>
+    resolveMarketingContextWithDeps({
+      getAuthUser: () => requireAuth(),
+      getWorkspaceName: async (workspaceId) => {
+        const ws = await prisma.workspaceSettings.findUnique({
+          where: { id: workspaceId },
+          select: { workspaceName: true },
+        });
+        return ws?.workspaceName ?? null;
+      },
+    })
 );
 
 export async function requireMarketingPermission(

@@ -261,6 +261,18 @@ export interface HrAnnouncementDTO {
   updatedAt: string;
 }
 
+export interface MonthlyAttendancePunchLogDTO {
+  dateKey: string;
+  checkInTime: string | null;
+  checkOutTime: string | null;
+  status: AttendanceStatus;
+  workHours: number;
+  overtimeHours: number;
+  isLate: boolean;
+  lateByMinutes: number;
+  checkInMethod: AttendanceCheckInMethod;
+}
+
 export interface EmployeeMonthlyAttendanceSummaryDTO {
   userId: string;
   employeeName: string;
@@ -276,6 +288,15 @@ export interface EmployeeMonthlyAttendanceSummaryDTO {
   totalOvertimeHours: number;
   attendancePercentage: number;
   shortAttendanceFlag: boolean;
+  latestCheckInTime: string | null;
+  latestCheckOutTime: string | null;
+  latestPunchDateKey: string | null;
+  latestPunchStatus: AttendanceStatus | null;
+  latestIsLate: boolean;
+  latestLateByMinutes: number;
+  avgCheckInTime: string | null;
+  avgCheckOutTime: string | null;
+  dailyLogs: MonthlyAttendancePunchLogDTO[];
 }
 
 export interface LeaveReportSummaryRowDTO {
@@ -295,6 +316,7 @@ export interface LeaveReportSummaryRowDTO {
 
 export interface HrmsMonthlyReportDTO {
   monthKey: string;
+  timezone: string;
   startDateKey: string;
   endDateKey: string;
   workingDaysInMonth: number;

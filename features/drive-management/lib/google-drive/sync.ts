@@ -465,70 +465,127 @@ export async function syncWorkspaceSharedDrives(input: {
   const orgDomain = integration?.connectedEmail?.split('@')[1]?.toLowerCase() ?? '';
   const internalDomains = orgDomain ? [orgDomain] : [];
 
+  const existingSharedDrives = await prisma.driveSharedDrive.findMany({
+    where: { workspaceId },
+    select: { googleDriveId: true },
+  });
+  const existingSharedDriveIds = new Set(
+    existingSharedDrives.map((d) => d.googleDriveId)
+  );
+
   const now = new Date();
-  for (const drive of remoteDrives) {
-    let memberCount = 0;
-    let externalMemberCount = 0;
-    let folderCount = 0;
-    let fileCount = 0;
+  const SYNC_CONCURRENCY = 4;
+  const inspectedDrives: Array<{
+    drive: (typeof remoteDrives)[number];
+    memberCount: number;
+    externalMemberCount: number;
+    folderCount: number;
+    fileCount: number;
+  }> = [];
 
-    try {
-      const [perms, items] = await Promise.all([
-        listGoogleDrivePermissions({
-          token: accessToken,
-          fileId: drive.id,
-          fetchImpl: input.fetchImpl,
-        }),
-        listGoogleDriveItems({
-          token: accessToken,
-          driveId: drive.id,
-          pageSize: 100,
-          maxPages: 3,
-          fetchImpl: input.fetchImpl,
-        }),
-      ]);
+  for (let i = 0; i < remoteDrives.length; i += SYNC_CONCURRENCY) {
+    const chunk = remoteDrives.slice(i, i + SYNC_CONCURRENCY);
+    const chunkResults = await Promise.all(
+      chunk.map(async (drive) => {
+        let memberCount = 0;
+        let externalMemberCount = 0;
+        let folderCount = 0;
+        let fileCount = 0;
 
-      const activePerms = perms.filter((p) => !p.deleted);
-      memberCount = activePerms.length;
-      externalMemberCount = activePerms.filter(
-        (p) => p.type === 'anyone' || classifyGoogleMemberDomain(p.emailAddress, internalDomains)
-      ).length;
+        try {
+          const [perms, items] = await Promise.all([
+            listGoogleDrivePermissions({
+              token: accessToken,
+              fileId: drive.id,
+              fetchImpl: input.fetchImpl,
+            }),
+            listGoogleDriveItems({
+              token: accessToken,
+              driveId: drive.id,
+              pageSize: 100,
+              maxPages: 3,
+              fetchImpl: input.fetchImpl,
+            }),
+          ]);
 
-      folderCount = items.filter((item) => item.mimeType === GOOGLE_FOLDER_MIME).length;
-      fileCount = items.filter((item) => item.mimeType !== GOOGLE_FOLDER_MIME).length;
-    } catch {
-      // Preserve drive record even if item/permission inspection hits folder-level restriction
-    }
+          const activePerms = perms.filter((p) => !p.deleted);
+          memberCount = activePerms.length;
+          externalMemberCount = activePerms.filter(
+            (p) =>
+              p.type === 'anyone' ||
+              classifyGoogleMemberDomain(p.emailAddress, internalDomains)
+          ).length;
 
-    await prisma.driveSharedDrive.upsert({
-      where: { googleDriveId: drive.id },
-      create: {
-        workspaceId,
-        name: drive.name,
-        googleDriveId: drive.id,
-        ownerId: input.actorId,
-        memberCount,
-        externalMemberCount,
-        folderCount,
-        fileCount,
-        syncStatus: 'CONNECTED',
-        syncError: '',
-        remoteCreatedAt: drive.createdTime ? new Date(drive.createdTime) : null,
-        lastSyncedAt: now,
-      },
-      update: {
-        name: drive.name,
-        memberCount,
-        externalMemberCount,
-        folderCount,
-        fileCount,
-        syncStatus: 'CONNECTED',
-        syncError: '',
-        remoteCreatedAt: drive.createdTime ? new Date(drive.createdTime) : null,
-        lastSyncedAt: now,
-      },
-    });
+          folderCount = items.filter(
+            (item) => item.mimeType === GOOGLE_FOLDER_MIME
+          ).length;
+          fileCount = items.filter(
+            (item) => item.mimeType !== GOOGLE_FOLDER_MIME
+          ).length;
+        } catch {
+          // Preserve drive record even if item/permission inspection hits folder-level restriction
+        }
+
+        return {
+          drive,
+          memberCount,
+          externalMemberCount,
+          folderCount,
+          fileCount,
+        };
+      })
+    );
+    inspectedDrives.push(...chunkResults);
   }
+
+  const newDrives = inspectedDrives.filter(
+    (item) => !existingSharedDriveIds.has(item.drive.id)
+  );
+  const existingDrivesToUpdate = inspectedDrives.filter((item) =>
+    existingSharedDriveIds.has(item.drive.id)
+  );
+
+  await prisma.$transaction(async (tx) => {
+    if (newDrives.length > 0) {
+      await tx.driveSharedDrive.createMany({
+        data: newDrives.map((item) => ({
+          workspaceId,
+          name: item.drive.name,
+          googleDriveId: item.drive.id,
+          ownerId: input.actorId,
+          memberCount: item.memberCount,
+          externalMemberCount: item.externalMemberCount,
+          folderCount: item.folderCount,
+          fileCount: item.fileCount,
+          syncStatus: 'CONNECTED',
+          syncError: '',
+          remoteCreatedAt: item.drive.createdTime
+            ? new Date(item.drive.createdTime)
+            : null,
+          lastSyncedAt: now,
+        })),
+        skipDuplicates: true,
+      });
+    }
+    for (const item of existingDrivesToUpdate) {
+      await tx.driveSharedDrive.update({
+        where: { googleDriveId: item.drive.id },
+        data: {
+          name: item.drive.name,
+          memberCount: item.memberCount,
+          externalMemberCount: item.externalMemberCount,
+          folderCount: item.folderCount,
+          fileCount: item.fileCount,
+          syncStatus: 'CONNECTED',
+          syncError: '',
+          remoteCreatedAt: item.drive.createdTime
+            ? new Date(item.drive.createdTime)
+            : null,
+          lastSyncedAt: now,
+        },
+      });
+    }
+  });
 
   await prisma.driveGoogleIntegration.updateMany({
     where: { workspaceId },
@@ -601,11 +658,36 @@ export async function runControlledGoogleDriveSync(input: {
           fetchImpl: input.fetchImpl,
         });
 
+        const changedFileIds = Array.from(
+          new Set(
+            delta.changes
+              .map((c) => c.fileId)
+              .filter((id): id is string => Boolean(id))
+          )
+        );
+        const matchingDocs =
+          changedFileIds.length > 0
+            ? await prisma.driveDocument.findMany({
+                where: { googleFileId: { in: changedFileIds }, workspaceId },
+              })
+            : [];
+        const docByGoogleId = new Map(
+          matchingDocs
+            .filter((d) => Boolean(d.googleFileId))
+            .map((d) => [d.googleFileId!, d])
+        );
+
+        const deltaDocUpdates: Array<{
+          id: string;
+          syncStatus: string;
+          remoteModifiedAt: Date | null;
+          remoteMd5Checksum: string;
+          lastSyncedAt: Date | null;
+        }> = [];
+
         for (const change of delta.changes) {
           if (!change.fileId) continue;
-          const matchingDoc = await prisma.driveDocument.findUnique({
-            where: { googleFileId: change.fileId },
-          });
+          const matchingDoc = docByGoogleId.get(change.fileId);
           if (matchingDoc) {
             processedDocuments += 1;
             const status = classifyDocumentSyncState({
@@ -623,18 +705,33 @@ export async function runControlledGoogleDriveSync(input: {
             if (status === 'CONFLICT') conflictsDetected += 1;
             if (status === 'REMOTE_DELETED') remoteDeletedDetected += 1;
 
-            await prisma.driveDocument.update({
-              where: { id: matchingDoc.id },
-              data: {
-                syncStatus: status,
-                remoteModifiedAt: change.file?.modifiedTime
-                  ? new Date(change.file.modifiedTime)
-                  : matchingDoc.remoteModifiedAt,
-                remoteMd5Checksum: change.file?.md5Checksum ?? matchingDoc.remoteMd5Checksum,
-                lastSyncedAt: status === 'SYNCED' ? now : matchingDoc.lastSyncedAt,
-              },
+            deltaDocUpdates.push({
+              id: matchingDoc.id,
+              syncStatus: status,
+              remoteModifiedAt: change.file?.modifiedTime
+                ? new Date(change.file.modifiedTime)
+                : matchingDoc.remoteModifiedAt,
+              remoteMd5Checksum:
+                change.file?.md5Checksum ?? matchingDoc.remoteMd5Checksum,
+              lastSyncedAt: status === 'SYNCED' ? now : matchingDoc.lastSyncedAt,
             });
           }
+        }
+
+        if (deltaDocUpdates.length > 0) {
+          await prisma.$transaction(
+            deltaDocUpdates.map((u) =>
+              prisma.driveDocument.update({
+                where: { id: u.id },
+                data: {
+                  syncStatus: u.syncStatus,
+                  remoteModifiedAt: u.remoteModifiedAt,
+                  remoteMd5Checksum: u.remoteMd5Checksum,
+                  lastSyncedAt: u.lastSyncedAt,
+                },
+              })
+            )
+          );
         }
 
         await prisma.driveGoogleIntegration.update({
@@ -666,99 +763,166 @@ export async function runControlledGoogleDriveSync(input: {
       include: { documents: { where: { isArchived: false } } },
     });
 
-    for (const folder of foldersToCheck) {
-      if (!folder.googleFolderId) continue;
-      processedFolders += 1;
-      try {
-        const remoteFolder = await getGoogleDriveFileMetadata({
-          token: accessToken,
-          fileId: folder.googleFolderId,
-          fetchImpl: input.fetchImpl,
-        });
+    const FOLDER_SYNC_CONCURRENCY = 4;
+    const mappedFolders = foldersToCheck.filter((f) => Boolean(f.googleFolderId));
+    const folderUpdateOps: Array<{
+      id: string;
+      mappingStatus?: string;
+      syncStatus: string;
+      syncError?: string;
+      remoteModifiedAt?: Date | null;
+      lastSyncedAt?: Date;
+    }> = [];
+    const localOnlyDocIds: string[] = [];
+    const syncedDocUpdateOps: Array<{
+      id: string;
+      syncStatus: string;
+      remoteModifiedAt: Date | null;
+      remoteMd5Checksum: string;
+      lastSyncedAt: Date | null;
+    }> = [];
 
-        if (remoteFolder.trashed) {
-          remoteDeletedDetected += 1;
-          await prisma.driveFolder.update({
-            where: { id: folder.id },
-            data: { mappingStatus: 'REMOTE_DELETED', syncStatus: 'REMOTE_DELETED' },
-          });
-          continue;
-        }
-
-        await prisma.driveFolder.update({
-          where: { id: folder.id },
-          data: {
-            mappingStatus: 'MAPPED',
-            syncStatus: 'SYNCED',
-            syncError: '',
-            remoteModifiedAt: remoteFolder.modifiedTime
-              ? new Date(remoteFolder.modifiedTime)
-              : folder.remoteModifiedAt,
-            lastSyncedAt: now,
-          },
-        });
-
-        const remoteChildren = await listGoogleDriveItems({
-          token: accessToken,
-          driveId: remoteFolder.driveId ?? folder.googleDriveId ?? undefined,
-          parentId: folder.googleFolderId,
-          pageSize: 100,
-          maxPages: 2,
-          fetchImpl: input.fetchImpl,
-        });
-        const remoteById = new Map(remoteChildren.map((item) => [item.id, item]));
-
-        for (const doc of folder.documents) {
-          processedDocuments += 1;
-          if (!doc.googleFileId) {
-            await prisma.driveDocument.update({
-              where: { id: doc.id },
-              data: { syncStatus: 'LOCAL_ONLY' },
+    for (let i = 0; i < mappedFolders.length; i += FOLDER_SYNC_CONCURRENCY) {
+      const chunk = mappedFolders.slice(i, i + FOLDER_SYNC_CONCURRENCY);
+      await Promise.all(
+        chunk.map(async (folder) => {
+          processedFolders += 1;
+          try {
+            const remoteFolder = await getGoogleDriveFileMetadata({
+              token: accessToken,
+              fileId: folder.googleFolderId!,
+              fetchImpl: input.fetchImpl,
             });
-            continue;
+
+            if (remoteFolder.trashed) {
+              remoteDeletedDetected += 1;
+              folderUpdateOps.push({
+                id: folder.id,
+                mappingStatus: 'REMOTE_DELETED',
+                syncStatus: 'REMOTE_DELETED',
+              });
+              return;
+            }
+
+            folderUpdateOps.push({
+              id: folder.id,
+              mappingStatus: 'MAPPED',
+              syncStatus: 'SYNCED',
+              syncError: '',
+              remoteModifiedAt: remoteFolder.modifiedTime
+                ? new Date(remoteFolder.modifiedTime)
+                : folder.remoteModifiedAt,
+              lastSyncedAt: now,
+            });
+
+            const remoteChildren = await listGoogleDriveItems({
+              token: accessToken,
+              driveId: remoteFolder.driveId ?? folder.googleDriveId ?? undefined,
+              parentId: folder.googleFolderId!,
+              pageSize: 100,
+              maxPages: 2,
+              fetchImpl: input.fetchImpl,
+            });
+            const remoteById = new Map(
+              remoteChildren.map((item) => [item.id, item])
+            );
+
+            for (const doc of folder.documents) {
+              processedDocuments += 1;
+              if (!doc.googleFileId) {
+                localOnlyDocIds.push(doc.id);
+                continue;
+              }
+
+              const remoteDoc = remoteById.get(doc.googleFileId);
+              const nextState = classifyDocumentSyncState({
+                googleFileId: doc.googleFileId,
+                remoteMissing: !remoteDoc,
+                remoteTrashed: Boolean(remoteDoc?.trashed),
+                remoteModifiedAt: remoteDoc?.modifiedTime
+                  ? new Date(remoteDoc.modifiedTime)
+                  : null,
+                localModifiedAt: doc.localModifiedAt ?? doc.updatedAt,
+                lastSyncedAt: doc.lastSyncedAt,
+                remoteMd5Checksum: remoteDoc?.md5Checksum ?? null,
+                localChecksumSha256: doc.checksumSha256,
+              });
+              if (nextState === 'CONFLICT') conflictsDetected += 1;
+              if (nextState === 'REMOTE_DELETED') remoteDeletedDetected += 1;
+
+              syncedDocUpdateOps.push({
+                id: doc.id,
+                syncStatus: nextState,
+                remoteModifiedAt: remoteDoc?.modifiedTime
+                  ? new Date(remoteDoc.modifiedTime)
+                  : doc.remoteModifiedAt,
+                remoteMd5Checksum:
+                  remoteDoc?.md5Checksum ?? doc.remoteMd5Checksum,
+                lastSyncedAt: nextState === 'SYNCED' ? now : doc.lastSyncedAt,
+              });
+            }
+          } catch (err) {
+            const msg = redactGoogleCredentials(
+              err instanceof Error ? err.message : 'Folder sync failed'
+            );
+            const isNotFound =
+              msg.includes('404') || msg.toLowerCase().includes('not found');
+            if (isNotFound) remoteDeletedDetected += 1;
+            folderUpdateOps.push({
+              id: folder.id,
+              mappingStatus: isNotFound
+                ? 'REMOTE_DELETED'
+                : folder.mappingStatus,
+              syncStatus: isNotFound ? 'REMOTE_DELETED' : 'FAILED',
+              syncError: msg.slice(0, 400),
+            });
           }
+        })
+      );
+    }
 
-          const remoteDoc = remoteById.get(doc.googleFileId);
-          const nextState = classifyDocumentSyncState({
-            googleFileId: doc.googleFileId,
-            remoteMissing: !remoteDoc,
-            remoteTrashed: Boolean(remoteDoc?.trashed),
-            remoteModifiedAt: remoteDoc?.modifiedTime ? new Date(remoteDoc.modifiedTime) : null,
-            localModifiedAt: doc.localModifiedAt ?? doc.updatedAt,
-            lastSyncedAt: doc.lastSyncedAt,
-            remoteMd5Checksum: remoteDoc?.md5Checksum ?? null,
-            localChecksumSha256: doc.checksumSha256,
+    if (
+      folderUpdateOps.length > 0 ||
+      localOnlyDocIds.length > 0 ||
+      syncedDocUpdateOps.length > 0
+    ) {
+      await prisma.$transaction(async (tx) => {
+        if (localOnlyDocIds.length > 0) {
+          await tx.driveDocument.updateMany({
+            where: { id: { in: localOnlyDocIds } },
+            data: { syncStatus: 'LOCAL_ONLY' },
           });
-          if (nextState === 'CONFLICT') conflictsDetected += 1;
-          if (nextState === 'REMOTE_DELETED') remoteDeletedDetected += 1;
-
-          await prisma.driveDocument.update({
-            where: { id: doc.id },
+        }
+        for (const fOp of folderUpdateOps) {
+          await tx.driveFolder.update({
+            where: { id: fOp.id },
             data: {
-              syncStatus: nextState,
-              remoteModifiedAt: remoteDoc?.modifiedTime
-                ? new Date(remoteDoc.modifiedTime)
-                : doc.remoteModifiedAt,
-              remoteMd5Checksum: remoteDoc?.md5Checksum ?? doc.remoteMd5Checksum,
-              lastSyncedAt: nextState === 'SYNCED' ? now : doc.lastSyncedAt,
+              ...(fOp.mappingStatus !== undefined
+                ? { mappingStatus: fOp.mappingStatus }
+                : {}),
+              syncStatus: fOp.syncStatus,
+              ...(fOp.syncError !== undefined ? { syncError: fOp.syncError } : {}),
+              ...(fOp.remoteModifiedAt !== undefined
+                ? { remoteModifiedAt: fOp.remoteModifiedAt }
+                : {}),
+              ...(fOp.lastSyncedAt !== undefined
+                ? { lastSyncedAt: fOp.lastSyncedAt }
+                : {}),
             },
           });
         }
-      } catch (err) {
-        const msg = redactGoogleCredentials(
-          err instanceof Error ? err.message : 'Folder sync failed'
-        );
-        const isNotFound = msg.includes('404') || msg.toLowerCase().includes('not found');
-        if (isNotFound) remoteDeletedDetected += 1;
-        await prisma.driveFolder.update({
-          where: { id: folder.id },
-          data: {
-            mappingStatus: isNotFound ? 'REMOTE_DELETED' : folder.mappingStatus,
-            syncStatus: isNotFound ? 'REMOTE_DELETED' : 'FAILED',
-            syncError: msg.slice(0, 400),
-          },
-        });
-      }
+        for (const dOp of syncedDocUpdateOps) {
+          await tx.driveDocument.update({
+            where: { id: dOp.id },
+            data: {
+              syncStatus: dOp.syncStatus,
+              remoteModifiedAt: dOp.remoteModifiedAt,
+              remoteMd5Checksum: dOp.remoteMd5Checksum,
+              lastSyncedAt: dOp.lastSyncedAt,
+            },
+          });
+        }
+      });
     }
 
     await prisma.driveGoogleIntegration.updateMany({
@@ -853,22 +1017,56 @@ export async function runPermissionDriftReconciliation(input: {
   const knownEmployeeEmails = new Set(users.map((u) => u.email.toLowerCase()));
   const now = new Date();
 
+  const existingOpenFindings = await prisma.driveSecurityFinding.findMany({
+    where: { workspaceId, status: 'OPEN' },
+    select: { findingType: true, resourceId: true },
+  });
+  const existingFindingKeys = new Set(
+    existingOpenFindings.map((f) => `${f.findingType}::${f.resourceId}`)
+  );
+
+  const grantsByFolderId = new Map<string, typeof allPermissions>();
+  for (const p of allPermissions) {
+    const list = grantsByFolderId.get(p.folderId) ?? [];
+    list.push(p);
+    grantsByFolderId.set(p.folderId, list);
+  }
+
   let checkedFolders = 0;
   let findingsCreatedOrUpdated = 0;
+  const newFindingsToCreate: Array<{
+    workspaceId: string;
+    findingType: string;
+    severity: string;
+    resourceType: string;
+    resourceId: string;
+    resourceLabel: string;
+    description: string;
+    recommendedAction: string;
+    status: string;
+  }> = [];
 
-  for (const folder of mappedFolders) {
-    if (!folder.googleFolderId) continue;
-    checkedFolders += 1;
+  const driftFolders = mappedFolders.filter((f) => Boolean(f.googleFolderId));
+  const DRIFT_CONCURRENCY = 4;
 
-    const remotePerms = await listGoogleDrivePermissions({
-      token: accessToken,
-      fileId: folder.googleFolderId,
-      fetchImpl: input.fetchImpl,
-    });
+  for (let i = 0; i < driftFolders.length; i += DRIFT_CONCURRENCY) {
+    const chunk = driftFolders.slice(i, i + DRIFT_CONCURRENCY);
+    const remotePermLists = await Promise.all(
+      chunk.map((folder) =>
+        listGoogleDrivePermissions({
+          token: accessToken,
+          fileId: folder.googleFolderId!,
+          fetchImpl: input.fetchImpl,
+        })
+      )
+    );
 
-    const folderGrants: DriftComparisonGrantInput[] = allPermissions
-      .filter((p) => p.folderId === folder.id)
-      .map((p) => ({
+    chunk.forEach((folder, idx) => {
+      checkedFolders += 1;
+      const remotePerms = remotePermLists[idx] ?? [];
+      const folderGrants: DriftComparisonGrantInput[] = (
+        grantsByFolderId.get(folder.id) ?? []
+      ).map((p) => ({
         id: p.id,
         folderId: p.folderId,
         folderPath: folder.path,
@@ -877,7 +1075,11 @@ export async function runPermissionDriftReconciliation(input: {
         userName: p.user.name,
         userEmail: p.user.email,
         googlePermissionId: p.googlePermissionId,
-        status: p.revokedAt ? 'REVOKED' : p.expiresAt && p.expiresAt <= now ? 'EXPIRED' : 'ACTIVE',
+        status: p.revokedAt
+          ? 'REVOKED'
+          : p.expiresAt && p.expiresAt <= now
+            ? 'EXPIRED'
+            : 'ACTIVE',
         capabilities: {
           canView: p.canView,
           canUpload: p.canUpload,
@@ -888,42 +1090,40 @@ export async function runPermissionDriftReconciliation(input: {
         },
       }));
 
-    const candidates = detectPermissionDriftFindings({
-      folderId: folder.id,
-      folderPath: folder.path,
-      googleFolderId: folder.googleFolderId,
-      appGrants: folderGrants,
-      remotePermissions: remotePerms,
-      internalDomains,
-      knownEmployeeEmails,
-    });
+      const candidates = detectPermissionDriftFindings({
+        folderId: folder.id,
+        folderPath: folder.path,
+        googleFolderId: folder.googleFolderId!,
+        appGrants: folderGrants,
+        remotePermissions: remotePerms,
+        internalDomains,
+        knownEmployeeEmails,
+      });
 
-    for (const cand of candidates) {
-      const existingOpen = await prisma.driveSecurityFinding.findFirst({
-        where: {
+      for (const cand of candidates) {
+        const key = `${cand.findingType}::${cand.resourceId}`;
+        if (existingFindingKeys.has(key)) continue;
+        existingFindingKeys.add(key);
+        newFindingsToCreate.push({
           workspaceId,
           findingType: cand.findingType,
+          severity: cand.severity,
+          resourceType: cand.resourceType,
           resourceId: cand.resourceId,
+          resourceLabel: cand.resourceLabel,
+          description: cand.description,
+          recommendedAction: cand.recommendedAction,
           status: 'OPEN',
-        },
-      });
-      if (!existingOpen) {
-        await prisma.driveSecurityFinding.create({
-          data: {
-            workspaceId,
-            findingType: cand.findingType,
-            severity: cand.severity,
-            resourceType: cand.resourceType,
-            resourceId: cand.resourceId,
-            resourceLabel: cand.resourceLabel,
-            description: cand.description,
-            recommendedAction: cand.recommendedAction,
-            status: 'OPEN',
-          },
         });
-        findingsCreatedOrUpdated += 1;
       }
-    }
+    });
+  }
+
+  if (newFindingsToCreate.length > 0) {
+    const created = await prisma.driveSecurityFinding.createMany({
+      data: newFindingsToCreate,
+    });
+    findingsCreatedOrUpdated = created.count;
   }
 
   await recordDriveActivityLog({

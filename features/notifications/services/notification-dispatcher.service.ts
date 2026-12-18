@@ -1,6 +1,5 @@
 import { prisma } from '@/lib/prisma';
 import { recordAuditLog } from '@/lib/audit';
-import { nowIsoLocal } from '@/lib/domain-helpers';
 import { runAfterResponseSafely, runWithDbRetry } from '@/lib/server-after';
 import { inspectEmailConfig, type EmailTransport } from '@/features/finance/services/email.service';
 import { inspectWhatsAppConfig, type WhatsAppTransport } from '@/features/finance/services/whatsapp.service';
@@ -907,7 +906,7 @@ export const NotificationDispatcherService = {
         variables: input.templateVariables,
       });
 
-      const timestamp = input.timestamp || nowIsoLocal();
+      const timestamp = input.timestamp || new Date().toISOString();
       const idempotencyKey = input.idempotencyKey?.trim() || null;
       const metadataPayload = idempotencyKey
         ? { ...(input.metadata ?? {}), idempotencyKey }
@@ -975,7 +974,7 @@ export const NotificationDispatcherService = {
     try {
       const db = input.db ?? prisma;
       const excludeActor = input.excludeActor !== false;
-      const defaultTimestamp = nowIsoLocal();
+      const defaultTimestamp = new Date().toISOString();
 
       const candidates: NormalizedCandidateItem[] = [];
       for (const item of input.items) {

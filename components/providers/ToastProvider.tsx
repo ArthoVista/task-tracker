@@ -7,7 +7,12 @@ import React, {
   useMemo,
   useState,
 } from 'react';
-import type { ToastMessage } from '@/features/providers/components/WorkspaceProvider';
+export interface ToastMessage {
+  id: string;
+  title: string;
+  description?: string;
+  variant?: 'default' | 'success' | 'warning' | 'danger';
+}
 
 export interface ToastContextValue {
   toasts: ToastMessage[];

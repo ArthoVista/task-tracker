@@ -7,10 +7,9 @@ import type {
 } from '../types';
 import { resolveAnalyticsWorkspaceDefaults } from './analytics-workspace.service';
 import { toIsoDateInTimezone } from './executive-calculations.service';
-import { computeCollectionsAnalytics } from './revenue-collections-calculations.service';
 import {
   checkUserFinancePortalAccess,
-  loadPhase3FinanceDataset,
+  loadClientOutstandingPaiseByClient,
 } from './revenue-collections-dataset.service';
 import {
   computeServiceDeliveryAnalytics,
@@ -19,14 +18,6 @@ import {
   type RawServiceProjectRow,
   type RawServiceTaskRow,
 } from './service-delivery-calculations.service';
-
-function normalizeTaskIsoDate(raw: string, timezone: string): string {
-  const str = String(raw || '').trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-  const dt = new Date(str);
-  if (!Number.isNaN(dt.getTime())) return toIsoDateInTimezone(dt, timezone);
-  return str.slice(0, 10);
-}
 
 export async function queryServiceDeliveryAnalytics(params: {
   user: AuthUser;
@@ -100,11 +91,9 @@ export async function queryServiceDeliveryAnalytics(params: {
     prisma.task.findMany({
       where: { project: { department: { workspaceId: context.workspaceId } } },
       select: {
-        id: true,
         projectId: true,
         status: true,
         dueDate: true,
-        createdAt: true,
         completedAt: true,
         updatedAt: true,
       },
@@ -126,6 +115,7 @@ export async function queryServiceDeliveryAnalytics(params: {
         status: { not: 'CANCELLED' },
       },
       select: { clientId: true, projectId: true },
+      distinct: ['clientId', 'projectId'],
     }),
     prisma.financeContract.findMany({
       where: {
@@ -133,32 +123,19 @@ export async function queryServiceDeliveryAnalytics(params: {
         projectId: { not: null },
       },
       select: { clientId: true, projectId: true },
+      distinct: ['clientId', 'projectId'],
     }),
-    prisma.milestoneReleaseHistory.findMany({
+    prisma.milestoneReleaseHistory.groupBy({
+      by: ['projectId'],
       where: { workspaceId: context.workspaceId },
-      select: { projectId: true, createdAt: true },
-      orderBy: { createdAt: 'desc' },
-      take: 1000,
+      _max: { createdAt: true },
     }),
     hasFinancePortalAccess
-      ? loadPhase3FinanceDataset(context.workspaceId, defaults.timezone)
-      : Promise.resolve(null),
+      ? loadClientOutstandingPaiseByClient(context.workspaceId)
+      : Promise.resolve<Record<string, number>>({}),
   ]);
 
-  const clientOutstandingPaise: Record<string, number> = {};
-  if (hasFinancePortalAccess && financeDataset) {
-    const col = computeCollectionsAnalytics({
-      dataset: financeDataset,
-      dateRange,
-      todayIso,
-      currency: defaults.defaultCurrency,
-      hasFinancePortalAccess: true,
-      canExportReports: false,
-    });
-    for (const row of col.byClient) {
-      clientOutstandingPaise[row.clientId] = row.outstandingPaise;
-    }
-  }
+  const clientOutstandingPaise = financeDataset;
 
   const rawProjects: RawServiceProjectRow[] = projects.map((p) => ({
     id: p.id,
@@ -200,12 +177,12 @@ export async function queryServiceDeliveryAnalytics(params: {
       : m.installmentMappings.map(() => 'RESTRICTED'),
   }));
 
-  const rawTasks: RawServiceTaskRow[] = tasks.map((t) => ({
-    id: t.id,
+  const rawTasks: RawServiceTaskRow[] = tasks.map((t, idx) => ({
+    id: String(idx),
     projectId: t.projectId,
     status: t.status,
     dueDate: t.dueDate,
-    createdIsoDate: normalizeTaskIsoDate(t.createdAt, defaults.timezone),
+    createdIsoDate: '',
     completedIsoDate: t.completedAt
       ? toIsoDateInTimezone(t.completedAt, defaults.timezone)
       : null,
@@ -243,10 +220,12 @@ export async function queryServiceDeliveryAnalytics(params: {
     clients: rawClients,
     clientProjectLinks,
     clientOutstandingPaise,
-    milestoneHistories: milestoneHistories.map((h) => ({
-      projectId: h.projectId,
-      isoDate: toIsoDateInTimezone(h.createdAt, defaults.timezone),
-    })),
+    milestoneHistories: milestoneHistories
+      .filter((h) => Boolean(h._max.createdAt))
+      .map((h) => ({
+        projectId: h.projectId,
+        isoDate: toIsoDateInTimezone(h._max.createdAt!, defaults.timezone),
+      })),
     dateRange,
     todayIso,
     currency: defaults.defaultCurrency,

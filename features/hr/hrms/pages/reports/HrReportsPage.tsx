@@ -4,9 +4,13 @@ import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
   CalendarDays,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Download,
   FileSpreadsheet,
+  LogIn,
+  LogOut,
   Users,
 } from 'lucide-react';
 import { PageHeader } from '@/components/common/PageHeader';
@@ -15,6 +19,7 @@ import { DataTable, type ColumnDef } from '@/components/common/DataTable';
 import { EmptyState } from '@/components/common/EmptyState';
 import { PaginationBar } from '@/components/common/PaginationBar';
 import type { HrAccessContextDTO } from '@/features/hr/types';
+import { AttendanceStatusPill } from '../../components/shared/AttendanceStatusPill';
 import { HrmsStatCard } from '../../components/shared/HrmsStatCard';
 import { triggerTextFileDownload } from '../../components/shared/downloadFile';
 import {
@@ -22,12 +27,113 @@ import {
   getHrmsMonthlyReportAction,
 } from '../../actions/attendance/reports.actions';
 import { HRMS_DEFAULT_PAGE_SIZE } from '../../config';
-import { formatDateKeyInTimezone } from '../../utils/dateTime';
+import {
+  formatDateKeyInTimezone,
+  formatTime12hInTimezone,
+} from '../../utils/dateTime';
 import type {
+  AttendanceCheckInMethod,
   EmployeeMonthlyAttendanceSummaryDTO,
   HrmsMonthlyReportDTO,
   LeaveReportSummaryRowDTO,
 } from '../../types';
+
+const PUNCH_METHOD_LABELS: Record<AttendanceCheckInMethod, string> = {
+  BIOMETRIC: 'Biometric',
+  GEO_ONLY: 'Geofence',
+  MANUAL: 'Manual',
+  ADMIN_MARKED: 'Admin Marked',
+};
+
+function formatPunchDateLabel(dateKey: string, todayKey: string): string {
+  if (dateKey === todayKey) return 'Today';
+  try {
+    return new Intl.DateTimeFormat('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      timeZone: 'UTC',
+    }).format(new Date(`${dateKey}T00:00:00Z`));
+  } catch {
+    return dateKey;
+  }
+}
+
+function CheckInBadge({
+  timeIso,
+  timeZone,
+  isLate,
+  lateByMinutes,
+}: {
+  timeIso: string | null;
+  timeZone?: string;
+  isLate: boolean;
+  lateByMinutes: number;
+}) {
+  if (!timeIso) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-400">
+        <LogIn className="h-3 w-3 shrink-0" />
+        —
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium tabular-nums ${
+        isLate
+          ? 'border-amber-200 bg-amber-50 text-amber-800'
+          : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+      }`}
+    >
+      <LogIn className="h-3 w-3 shrink-0" />
+      {formatTime12hInTimezone(new Date(timeIso), timeZone)}
+      {isLate && lateByMinutes > 0 && (
+        <span className="text-[10px] font-semibold text-amber-700">
+          +{lateByMinutes}m
+        </span>
+      )}
+    </span>
+  );
+}
+
+function CheckOutBadge({
+  timeIso,
+  hasCheckIn,
+  isActiveShift,
+  timeZone,
+  activeLabel = 'Active',
+  missingLabel = 'No out',
+}: {
+  timeIso: string | null;
+  hasCheckIn: boolean;
+  isActiveShift: boolean;
+  timeZone?: string;
+  activeLabel?: string;
+  missingLabel?: string;
+}) {
+  if (timeIso) {
+    return (
+      <span className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50/70 px-2 py-0.5 text-[11px] font-medium tabular-nums text-[#5249C9]">
+        <LogOut className="h-3 w-3 shrink-0" />
+        {formatTime12hInTimezone(new Date(timeIso), timeZone)}
+      </span>
+    );
+  }
+  if (isActiveShift) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-md border border-emerald-200 bg-emerald-50/70 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+        {activeLabel}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] text-slate-400">
+      <LogOut className="h-3 w-3 shrink-0" />
+      {hasCheckIn ? missingLabel : '—'}
+    </span>
+  );
+}
 
 export function HrReportsPage({ context }: { context: HrAccessContextDTO }) {
   const canExport =
@@ -46,6 +152,19 @@ export function HrReportsPage({ context }: { context: HrAccessContextDTO }) {
   const [loading, setLoading] = useState(true);
   const [exporting, setExporting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [expandedUserIds, setExpandedUserIds] = useState<Set<string>>(() => new Set());
+
+  const reportTimeZone = report?.timezone;
+  const todayKey = formatDateKeyInTimezone(new Date(), reportTimeZone);
+
+  const toggleExpandedUser = (userId: string) => {
+    setExpandedUserIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(userId)) next.delete(userId);
+      else next.add(userId);
+      return next;
+    });
+  };
 
   useEffect(() => {
     let active = true;
@@ -61,6 +180,7 @@ export function HrReportsPage({ context }: { context: HrAccessContextDTO }) {
       if (res.ok) {
         setReport(res.data.report);
         setDepartments(res.data.departments);
+        setExpandedUserIds(new Set());
       } else {
         setError(res.error);
       }
@@ -104,6 +224,50 @@ export function HrReportsPage({ context }: { context: HrAccessContextDTO }) {
       ),
     },
     {
+      key: 'checkInOut',
+      header: 'Check-In / Check-Out',
+      render: (r) => {
+        if (!r.latestPunchDateKey || (!r.latestCheckInTime && !r.latestCheckOutTime)) {
+          return <span className="text-xs text-slate-400">No punches</span>;
+        }
+        const dateLabel = formatPunchDateLabel(r.latestPunchDateKey, todayKey);
+        const isActiveShift =
+          Boolean(r.latestCheckInTime) &&
+          !r.latestCheckOutTime &&
+          r.latestPunchDateKey === todayKey;
+        const showAvg =
+          r.dailyLogs.length > 1 && (r.avgCheckInTime || r.avgCheckOutTime);
+
+        return (
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <CheckInBadge
+                timeIso={r.latestCheckInTime}
+                timeZone={reportTimeZone}
+                isLate={r.latestIsLate}
+                lateByMinutes={r.latestLateByMinutes}
+              />
+              <span className="text-[11px] text-slate-300">→</span>
+              <CheckOutBadge
+                timeIso={r.latestCheckOutTime}
+                hasCheckIn={Boolean(r.latestCheckInTime)}
+                isActiveShift={isActiveShift}
+                timeZone={reportTimeZone}
+              />
+            </div>
+            <div className="text-[11px] text-slate-500 tabular-nums">
+              <span>{dateLabel}</span>
+              {showAvg && (
+                <span>
+                  {' · '}Avg {r.avgCheckInTime ?? '—'} – {r.avgCheckOutTime ?? '—'}
+                </span>
+              )}
+            </div>
+          </div>
+        );
+      },
+    },
+    {
       key: 'present',
       header: 'Present / Late / Half',
       render: (r) => (
@@ -144,6 +308,42 @@ export function HrReportsPage({ context }: { context: HrAccessContextDTO }) {
           {r.attendancePercentage}%
         </span>
       ),
+    },
+    {
+      key: 'logs',
+      header: 'Daily Logs',
+      headerClassName: 'text-right',
+      className: 'text-right',
+      render: (r) => {
+        if (r.dailyLogs.length === 0) {
+          return <span className="text-xs text-slate-300">—</span>;
+        }
+        const isExpanded = expandedUserIds.has(r.userId);
+        return (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleExpandedUser(r.userId);
+            }}
+            aria-expanded={isExpanded}
+            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition-colors ${
+              isExpanded
+                ? 'border-[#635BDB]/30 bg-indigo-50 text-[#5249C9]'
+                : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            <span className="tabular-nums">
+              {r.dailyLogs.length} {r.dailyLogs.length === 1 ? 'day' : 'days'}
+            </span>
+            {isExpanded ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
+          </button>
+        );
+      },
     },
   ];
 
@@ -340,6 +540,116 @@ export function HrReportsPage({ context }: { context: HrAccessContextDTO }) {
               data={report?.attendanceRows ?? []}
               columns={attCols}
               keyExtractor={(r) => r.userId}
+              onRowClick={(r) => {
+                if (r.dailyLogs.length > 0) toggleExpandedUser(r.userId);
+              }}
+              expandedRowKeys={expandedUserIds}
+              renderExpandedRow={(r) => (
+                <div className="rounded-xl border border-slate-200 bg-white p-3.5 shadow-2xs space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-indigo-50 text-[#635BDB]">
+                        <Clock className="h-3.5 w-3.5" />
+                      </span>
+                      <div>
+                        <div className="text-xs font-semibold text-slate-900">
+                          {r.employeeName} — Daily Check-In &amp; Check-Out History
+                        </div>
+                        <div className="text-[11px] text-slate-500">
+                          {r.dailyLogs.length} recorded{' '}
+                          {r.dailyLogs.length === 1 ? 'entry' : 'entries'} in {monthKey}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                      {r.avgCheckInTime && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-700 tabular-nums">
+                          <LogIn className="h-3 w-3 text-emerald-600" />
+                          Avg In: {r.avgCheckInTime}
+                        </span>
+                      )}
+                      {r.avgCheckOutTime && (
+                        <span className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-700 tabular-nums">
+                          <LogOut className="h-3 w-3 text-[#635BDB]" />
+                          Avg Out: {r.avgCheckOutTime}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center rounded-md border border-slate-200 bg-slate-50 px-2 py-1 font-medium text-slate-700 tabular-nums">
+                        Total: {r.totalWorkHours}h
+                        {r.totalOvertimeHours > 0 ? ` (+${r.totalOvertimeHours}h OT)` : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="overflow-x-auto rounded-lg border border-slate-100">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead className="border-b border-slate-100 bg-slate-50/80 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                        <tr>
+                          <th className="px-3 py-2">Date</th>
+                          <th className="px-3 py-2">Status</th>
+                          <th className="px-3 py-2">Check-In</th>
+                          <th className="px-3 py-2">Check-Out</th>
+                          <th className="px-3 py-2">Work Hours</th>
+                          <th className="px-3 py-2">Method</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {r.dailyLogs.map((log) => {
+                          const logIsActive =
+                            Boolean(log.checkInTime) &&
+                            !log.checkOutTime &&
+                            log.dateKey === todayKey;
+                          return (
+                            <tr key={log.dateKey} className="hover:bg-slate-50/60">
+                              <td className="px-3 py-2 font-medium text-slate-800 tabular-nums whitespace-nowrap">
+                                {log.dateKey === todayKey ? (
+                                  <span>
+                                    {log.dateKey}{' '}
+                                    <span className="ml-1 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-semibold text-[#5249C9]">
+                                      Today
+                                    </span>
+                                  </span>
+                                ) : (
+                                  log.dateKey
+                                )}
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <AttendanceStatusPill status={log.status} />
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <CheckInBadge
+                                  timeIso={log.checkInTime}
+                                  timeZone={reportTimeZone}
+                                  isLate={log.isLate}
+                                  lateByMinutes={log.lateByMinutes}
+                                />
+                              </td>
+                              <td className="px-3 py-2 whitespace-nowrap">
+                                <CheckOutBadge
+                                  timeIso={log.checkOutTime}
+                                  hasCheckIn={Boolean(log.checkInTime)}
+                                  isActiveShift={logIsActive}
+                                  timeZone={reportTimeZone}
+                                  activeLabel="On shift"
+                                  missingLabel="Not checked out"
+                                />
+                              </td>
+                              <td className="px-3 py-2 text-slate-700 tabular-nums whitespace-nowrap">
+                                {log.workHours}h
+                                {log.overtimeHours > 0 ? ` (+${log.overtimeHours}h OT)` : ''}
+                              </td>
+                              <td className="px-3 py-2 text-[11px] text-slate-500 whitespace-nowrap">
+                                {PUNCH_METHOD_LABELS[log.checkInMethod] ?? log.checkInMethod}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
               emptyState={
                 <EmptyState
                   icon={<Users className="h-5 w-5" />}

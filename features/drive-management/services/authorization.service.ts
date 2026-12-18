@@ -1,6 +1,6 @@
 import { prisma } from '@/lib/prisma';
 import { AuthError, type AuthUser } from '@/lib/rbac';
-import { recordDriveActivityLog } from '../lib/audit';
+import { recordDriveActivityLog, recordDriveActivityLogsBatch } from '../lib/audit';
 import type { DriveEffectivePermissionDTO } from '../types';
 
 export type DriveCapability = 'VIEW' | 'UPLOAD' | 'EDIT' | 'DOWNLOAD' | 'DELETE' | 'SHARE';
@@ -291,8 +291,28 @@ export async function assertDriveFolderAccess(
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
   capability: DriveCapability = 'VIEW',
-  workspaceId = 'default'
+  workspaceId = 'default',
+  precomputedBatchMap?: Map<string, boolean>
 ): Promise<DriveEffectivePermissionDTO> {
+  if (precomputedBatchMap) {
+    const allowed = Boolean(precomputedBatchMap.get(`${folderId}::${capability}`));
+    if (!allowed) {
+      throw new AuthError(`Forbidden: missing Drive ${capability} access on folder.`, 403);
+    }
+    return {
+      folderId,
+      ...NONE_CAPABILITIES,
+      [CAPABILITY_COLUMN_MAP[capability]]: true,
+      source: 'DIRECT',
+      status: 'ACTIVE',
+      inheritedFromFolderId: null,
+      inheritedFromPath: null,
+      isOverride: false,
+      inheritChildren: false,
+      expiresAt: null,
+    };
+  }
+
   const effective = await getEffectiveFolderPermissions(user, folderId, workspaceId);
   if (!effective[CAPABILITY_COLUMN_MAP[capability]]) {
     const folderMeta = await prisma.driveFolder
@@ -320,6 +340,195 @@ export async function assertDriveFolderAccess(
     throw new AuthError(`Forbidden: missing Drive ${capability} access on folder.`, 403);
   }
   return effective;
+}
+
+/**
+ * Batch folder-capability evaluator to eliminate N+1 permission queries
+ * during bulk document operations while preserving exact per-folder RBAC
+ * evaluation, inheritance, workspace isolation, and denial audit logging.
+ */
+export async function checkDriveFoldersAccessBatch(
+  user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
+  requests: Array<{ folderId: string; capability: DriveCapability }>,
+  workspaceId = 'default'
+): Promise<Map<string, boolean>> {
+  const result = new Map<string, boolean>();
+  if (requests.length === 0) return result;
+
+  const uniqueFolderIds = Array.from(new Set(requests.map((r) => r.folderId)));
+  const uniquePairs = Array.from(
+    new Map(
+      requests.map((r) => [`${r.folderId}::${r.capability}`, r])
+    ).values()
+  );
+
+  const targetFolders = await prisma.driveFolder.findMany({
+    where: { id: { in: uniqueFolderIds } },
+    select: {
+      id: true,
+      clientId: true,
+      parentId: true,
+      path: true,
+      workspaceId: true,
+    },
+  });
+
+  const targetById = new Map(targetFolders.map((f) => [f.id, f]));
+  const isAdminUser = user.isAdmin || user.roleName === 'ADMIN';
+
+  if (isAdminUser) {
+    const deniedLogs: Parameters<typeof recordDriveActivityLogsBatch>[0] = [];
+    for (const req of uniquePairs) {
+      const folder = targetById.get(req.folderId);
+      const allowed = Boolean(folder && folder.workspaceId === workspaceId);
+      result.set(`${req.folderId}::${req.capability}`, allowed);
+      if (!allowed) {
+        deniedLogs.push({
+          workspaceId,
+          actorId: user.id,
+          action: 'UNAUTHORIZED_ACCESS_ATTEMPT',
+          clientId: folder?.clientId ?? null,
+          folderId: folder ? req.folderId : null,
+          targetLabel: folder?.path ?? req.folderId,
+          success: false,
+          metadata: {
+            requestedCapability: req.capability,
+            effectiveSource: 'NONE',
+            effectiveStatus: 'NONE',
+          },
+        });
+      }
+    }
+    if (deniedLogs.length > 0) {
+      await recordDriveActivityLogsBatch(deniedLogs);
+    }
+    return result;
+  }
+
+  const validClientIds = Array.from(
+    new Set(
+      targetFolders
+        .filter((f) => f.workspaceId === workspaceId)
+        .map((f) => f.clientId)
+    )
+  );
+
+  const [perms, clientFolders] =
+    validClientIds.length > 0
+      ? await Promise.all([
+          prisma.driveFolderPermission.findMany({
+            where: {
+              workspaceId,
+              clientId: { in: validClientIds },
+              userId: user.id,
+            },
+            include: { folder: { select: { path: true } } },
+          }),
+          prisma.driveFolder.findMany({
+            where: { clientId: { in: validClientIds }, workspaceId },
+            select: { id: true, clientId: true, parentId: true, path: true },
+          }),
+        ])
+      : [[], []];
+
+  const parentMapsByClient = new Map<
+    string,
+    Map<string, { parentId: string | null; path: string }>
+  >();
+  for (const cf of clientFolders) {
+    let map = parentMapsByClient.get(cf.clientId);
+    if (!map) {
+      map = new Map();
+      parentMapsByClient.set(cf.clientId, map);
+    }
+    map.set(cf.id, { parentId: cf.parentId, path: cf.path });
+  }
+
+  const grantsByClient = new Map<string, EvaluatablePermissionGrant[]>();
+  for (const p of perms) {
+    let list = grantsByClient.get(p.clientId);
+    if (!list) {
+      list = [];
+      grantsByClient.set(p.clientId, list);
+    }
+    list.push({
+      folderId: p.folderId,
+      folderPath: p.folder.path,
+      inheritChildren: p.inheritChildren,
+      isOverride: p.isOverride,
+      canView: p.canView,
+      canUpload: p.canUpload,
+      canEdit: p.canEdit,
+      canDownload: p.canDownload,
+      canDelete: p.canDelete,
+      canShare: p.canShare,
+      expiresAt: p.expiresAt,
+      revokedAt: p.revokedAt,
+    });
+  }
+
+  const deniedLogs: Parameters<typeof recordDriveActivityLogsBatch>[0] = [];
+  const effectiveCache = new Map<string, DriveEffectivePermissionDTO>();
+
+  for (const req of uniquePairs) {
+    const folder = targetById.get(req.folderId);
+    if (!folder || folder.workspaceId !== workspaceId) {
+      result.set(`${req.folderId}::${req.capability}`, false);
+      deniedLogs.push({
+        workspaceId,
+        actorId: user.id,
+        action: 'UNAUTHORIZED_ACCESS_ATTEMPT',
+        clientId: folder?.clientId ?? null,
+        folderId: folder ? req.folderId : null,
+        targetLabel: folder?.path ?? req.folderId,
+        success: false,
+        metadata: {
+          requestedCapability: req.capability,
+          effectiveSource: 'NONE',
+          effectiveStatus: 'NONE',
+        },
+      });
+      continue;
+    }
+
+    let effective = effectiveCache.get(req.folderId);
+    if (!effective) {
+      effective = evaluateEffectiveFolderPermission({
+        user,
+        targetFolderId: req.folderId,
+        targetWorkspaceId: folder.workspaceId,
+        userWorkspaceId: workspaceId,
+        parentMap: parentMapsByClient.get(folder.clientId) ?? new Map(),
+        grants: grantsByClient.get(folder.clientId) ?? [],
+      });
+      effectiveCache.set(req.folderId, effective);
+    }
+
+    const allowed = Boolean(effective[CAPABILITY_COLUMN_MAP[req.capability]]);
+    result.set(`${req.folderId}::${req.capability}`, allowed);
+    if (!allowed) {
+      deniedLogs.push({
+        workspaceId,
+        actorId: user.id,
+        action: 'UNAUTHORIZED_ACCESS_ATTEMPT',
+        clientId: folder.clientId,
+        folderId: req.folderId,
+        targetLabel: folder.path,
+        success: false,
+        metadata: {
+          requestedCapability: req.capability,
+          effectiveSource: effective.source,
+          effectiveStatus: effective.status,
+        },
+      });
+    }
+  }
+
+  if (deniedLogs.length > 0) {
+    await recordDriveActivityLogsBatch(deniedLogs);
+  }
+
+  return result;
 }
 
 export const canViewDriveFolder = (

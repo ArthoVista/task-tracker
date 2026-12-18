@@ -905,11 +905,15 @@ export async function dispatchReminderJobWithLock(params: {
   }
 }
 
-export async function generateNextReminderJobRefTx(workspaceId: string): Promise<string> {
+export async function generateNextReminderJobRefTx(
+  workspaceId?: string
+): Promise<string> {
+  void workspaceId;
   const year = new Date().getUTCFullYear();
   const prefix = `REM-${year}-`;
+  // jobReference has a global @unique index across workspaces
   const latest = await prisma.financeReminderJob.findFirst({
-    where: { workspaceId, jobReference: { startsWith: prefix } },
+    where: { jobReference: { startsWith: prefix } },
     orderBy: { jobReference: 'desc' },
     select: { jobReference: true },
   });

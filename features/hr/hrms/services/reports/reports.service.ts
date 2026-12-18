@@ -6,15 +6,21 @@ import {
 import {
   countWorkingDaysInMonth,
   formatDateKeyInTimezone,
+  formatMinutesOfDay12h,
+  formatTime12hInTimezone,
+  getMinutesOfDayInTimezone,
   getMonthDateBounds,
 } from '../../utils/dateTime';
 import { buildExcelSpreadsheetXml, buildUtf8Csv } from '../../utils/csvExport';
 import { normalizePagination } from '../../utils/pagination';
 import { getOrInitHrmsPolicy } from '../attendance/policy.service';
 import type {
+  AttendanceCheckInMethod,
+  AttendanceStatus,
   EmployeeMonthlyAttendanceSummaryDTO,
   HrmsMonthlyReportDTO,
   LeaveReportSummaryRowDTO,
+  MonthlyAttendancePunchLogDTO,
 } from '../../types';
 
 /**
@@ -130,10 +136,17 @@ export async function generateHrmsMonthlyReport(params: {
             },
             select: {
               userId: true,
+              dateKey: true,
+              checkInTime: true,
+              checkOutTime: true,
               status: true,
               workHours: true,
               overtimeHours: true,
+              isLate: true,
+              lateByMinutes: true,
+              checkInMethod: true,
             },
+            orderBy: { dateKey: 'desc' },
           }),
           prisma.leaveBalance.findMany({
             where: {
@@ -208,6 +221,12 @@ export async function generateHrmsMonthlyReport(params: {
       let explicitAbsent = 0;
       let totalWorkHours = 0;
       let totalOvertimeHours = 0;
+      let checkInMinutesSum = 0;
+      let checkInCount = 0;
+      let checkOutMinutesSum = 0;
+      let checkOutCount = 0;
+
+      const dailyLogs: MonthlyAttendancePunchLogDTO[] = [];
 
       for (const rec of userRecs) {
         totalWorkHours += rec.workHours;
@@ -223,7 +242,34 @@ export async function generateHrmsMonthlyReport(params: {
         } else if (rec.status === 'ABSENT') {
           explicitAbsent += 1;
         }
+
+        if (rec.checkInTime) {
+          checkInMinutesSum += getMinutesOfDayInTimezone(rec.checkInTime, policy.timezone);
+          checkInCount += 1;
+        }
+        if (rec.checkOutTime) {
+          checkOutMinutesSum += getMinutesOfDayInTimezone(rec.checkOutTime, policy.timezone);
+          checkOutCount += 1;
+        }
+
+        dailyLogs.push({
+          dateKey: rec.dateKey,
+          checkInTime: rec.checkInTime ? rec.checkInTime.toISOString() : null,
+          checkOutTime: rec.checkOutTime ? rec.checkOutTime.toISOString() : null,
+          status: rec.status as AttendanceStatus,
+          workHours: Number(rec.workHours.toFixed(2)),
+          overtimeHours: Number(rec.overtimeHours.toFixed(2)),
+          isLate: rec.isLate,
+          lateByMinutes: rec.lateByMinutes,
+          checkInMethod: rec.checkInMethod as AttendanceCheckInMethod,
+        });
       }
+
+      const latestPunch = userRecs.find((r) => r.checkInTime || r.checkOutTime) ?? null;
+      const avgCheckInTime =
+        checkInCount > 0 ? formatMinutesOfDay12h(checkInMinutesSum / checkInCount) : null;
+      const avgCheckOutTime =
+        checkOutCount > 0 ? formatMinutesOfDay12h(checkOutMinutesSum / checkOutCount) : null;
 
       const attendedCredit = presentDays + halfDays * 0.5;
       const derivedAbsent = Math.max(
@@ -252,6 +298,19 @@ export async function generateHrmsMonthlyReport(params: {
         shortAttendanceFlag:
           effectiveWorkingDays > 0 &&
           attendancePercentage < SHORT_ATTENDANCE_THRESHOLD_PERCENT,
+        latestCheckInTime: latestPunch?.checkInTime
+          ? latestPunch.checkInTime.toISOString()
+          : null,
+        latestCheckOutTime: latestPunch?.checkOutTime
+          ? latestPunch.checkOutTime.toISOString()
+          : null,
+        latestPunchDateKey: latestPunch?.dateKey ?? null,
+        latestPunchStatus: (latestPunch?.status as AttendanceStatus | undefined) ?? null,
+        latestIsLate: latestPunch?.isLate ?? false,
+        latestLateByMinutes: latestPunch?.lateByMinutes ?? 0,
+        avgCheckInTime,
+        avgCheckOutTime,
+        dailyLogs,
       };
     }
   );
@@ -290,6 +349,7 @@ export async function generateHrmsMonthlyReport(params: {
 
   return {
     monthKey: bounds.monthKey,
+    timezone: policy.timezone,
     startDateKey: bounds.startDateKey,
     endDateKey: bounds.endDateKey,
     workingDaysInMonth,
@@ -332,6 +392,11 @@ export function buildMonthlyAttendanceExport(
     'Half Days',
     'Absent Days',
     'On Leave Days',
+    'Latest Punch Date',
+    'Latest Check-In',
+    'Latest Check-Out',
+    'Avg Check-In',
+    'Avg Check-Out',
     'Total Work Hours',
     'Overtime Hours',
     'Attendance %',
@@ -348,6 +413,15 @@ export function buildMonthlyAttendanceExport(
     r.halfDays,
     r.absentDays,
     r.onLeaveDays,
+    r.latestPunchDateKey ?? '',
+    r.latestCheckInTime
+      ? formatTime12hInTimezone(new Date(r.latestCheckInTime), report.timezone)
+      : '',
+    r.latestCheckOutTime
+      ? formatTime12hInTimezone(new Date(r.latestCheckOutTime), report.timezone)
+      : '',
+    r.avgCheckInTime ?? '',
+    r.avgCheckOutTime ?? '',
     r.totalWorkHours,
     r.totalOvertimeHours,
     `${r.attendancePercentage}%`,

@@ -290,7 +290,7 @@ export async function getWorkspaceAttendanceSummaryStats(
 
   const [
     totalEmployees,
-    todayRows,
+    statusGroups,
     pendingCorrections,
     pendingLeaves,
     enrolledBiometricsCount,
@@ -298,9 +298,10 @@ export async function getWorkspaceAttendanceSummaryStats(
     prisma.user.count({
       where: { workspaceId, deletedAt: null, status: 'ACTIVE' },
     }),
-    prisma.attendanceRecord.findMany({
+    prisma.attendanceRecord.groupBy({
+      by: ['status'],
       where: { workspaceId, dateKey: todayKey },
-      select: { status: true },
+      _count: { _all: true },
     }),
     prisma.attendanceCorrectionRequest.count({
       where: { workspaceId, status: 'PENDING' },
@@ -317,20 +318,24 @@ export async function getWorkspaceAttendanceSummaryStats(
   let lateToday = 0;
   let halfDayToday = 0;
   let onLeaveToday = 0;
+  let accounted = 0;
 
-  for (const row of todayRows) {
-    if (row.status === 'PRESENT') presentToday += 1;
+  for (const row of statusGroups) {
+    const count = row._count._all;
+    if (row.status !== 'ABSENT') {
+      accounted += count;
+    }
+    if (row.status === 'PRESENT') presentToday += count;
     else if (row.status === 'LATE') {
-      lateToday += 1;
-      presentToday += 1;
+      lateToday += count;
+      presentToday += count;
     } else if (row.status === 'HALF_DAY') {
-      halfDayToday += 1;
+      halfDayToday += count;
     } else if (row.status === 'ON_LEAVE') {
-      onLeaveToday += 1;
+      onLeaveToday += count;
     }
   }
 
-  const accounted = todayRows.filter((r) => r.status !== 'ABSENT').length;
   const absentToday = Math.max(0, totalEmployees - accounted);
 
   return {

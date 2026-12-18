@@ -5,6 +5,7 @@ import test from 'node:test';
 import { isRouteAllowedForUser } from '@/lib/auth-client';
 import { resetMyNotificationPreferencesAction } from '../actions';
 import {
+  formatNotificationExactTime,
   formatNotificationRelativeTime,
   formatNotificationUnreadBadge,
   getSafeNotificationHref,
@@ -49,6 +50,18 @@ test('Notification badge formatting (99+ cap), relative time, and safe href hand
   assert.equal(
     formatNotificationRelativeTime('2026-12-06T12:00:00.000Z', null, now),
     '2d ago'
+  );
+  // Prioritizes UTC createdAt over timezone-stripped legacy timestamp
+  assert.equal(
+    formatNotificationRelativeTime(
+      '2026-12-08T06:00:00',
+      '2026-12-08T06:00:00.000Z',
+      now
+    ),
+    '6h ago'
+  );
+  assert.ok(
+    formatNotificationExactTime('2026-12-08T06:00:00', '2026-12-08T06:00:00.000Z').length > 0
   );
   assert.equal(formatNotificationRelativeTime('Legacy label', null, now), 'Legacy label');
 
@@ -357,7 +370,12 @@ test('Notification Bell, Notification Centre, Preferences UI, and multi-portal h
 
   const hrLayoutSrc = read('features/hr/components/HrLayout.tsx');
   assert.ok(hrLayoutSrc.includes('WorkspaceNotificationBell'));
-  assert.ok(read('lib/workspace-loader.ts').includes('feeds.notificationUnreadCount'));
+  assert.ok(
+    (
+      read('lib/workspace-loader.ts') +
+      read('lib/workspace-loader/bundle-transform.ts')
+    ).includes('feeds.notificationUnreadCount')
+  );
 
   const financeLayoutSrc = read(
     'features/finance/components/layout/FinanceLayout.tsx'
@@ -390,4 +408,10 @@ test('Notification Bell, Notification Centre, Preferences UI, and multi-portal h
   // Strict cron pause verification
   assert.ok(read('app/api/cron/finance-reminders/route.ts').includes("status: 'PAUSED'"));
   assert.ok(read('app/api/cron/analytics-reports/route.ts').includes("status: 'PAUSED'"));
+
+  // SSR loader hydrates UTC createdAt on NotificationItem to avoid timezone drift
+  const sqlFeedsSrc = read('lib/workspace-loader/sql-feeds.ts');
+  const hydratorsSrc = read('lib/workspace-loader/hydrators.ts');
+  assert.ok(sqlFeedsSrc.includes('to_char(n."createdAt"'));
+  assert.ok(hydratorsSrc.includes('createdAt:'));
 });

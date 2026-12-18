@@ -25,7 +25,10 @@ import { EmptyState } from '@/components/common/EmptyState';
 import { ConfirmDialog } from '@/components/common/ConfirmDialog';
 import { cn } from '@/lib/utils';
 import { getNotificationFeedAction } from '../actions';
-import { formatNotificationRelativeTime } from '../constants';
+import {
+  formatNotificationExactTime,
+  formatNotificationRelativeTime,
+} from '../constants';
 import { useNotificationRealtimeSync } from '../hooks/useNotificationRealtimeSync';
 import {
   applyDeltaToNotificationList,
@@ -759,19 +762,26 @@ export function NotificationsClient() {
                         )}
                       </div>
                       <span
-                        title={n.timestamp}
-                        className="text-[11px] text-slate-400 shrink-0"
+                        title={formatNotificationExactTime(n.timestamp, n.createdAt)}
+                        className="text-[11px] text-slate-400 shrink-0 tabular-nums"
                       >
                         {formatNotificationRelativeTime(n.timestamp, n.createdAt)}
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-slate-600">{n.message}</p>
-                    <span className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-[#635BDB]">
-                      <ExternalLink className="h-3 w-3" />
-                      {n.targetType === 'task' && n.targetId
-                        ? 'Open task details'
-                        : 'Open destination'}
-                    </span>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-3">
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#635BDB]">
+                        <ExternalLink className="h-3 w-3" />
+                        {n.targetType === 'task' && n.targetId
+                          ? 'Open task details'
+                          : 'Open destination'}
+                      </span>
+                      {formatNotificationExactTime(n.timestamp, n.createdAt) && (
+                        <span className="text-[11px] text-slate-400 tabular-nums">
+                          {formatNotificationExactTime(n.timestamp, n.createdAt)}
+                        </span>
+                      )}
+                    </div>
                   </button>
 
                   <div className="flex shrink-0 items-center gap-1">

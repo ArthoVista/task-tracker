@@ -218,31 +218,38 @@ export async function loadCollectionsDashboard(
   const currency = profile.defaultCurrency || 'INR';
   const locale = profile.currencyFormat;
 
+  const installmentWhere = {
+    workspaceId: context.workspaceId,
+    paymentSchedule: {
+      status: {
+        in: ['ACTIVE' as const, 'PARTIALLY_PAID' as const, 'COMPLETED' as const],
+      },
+    },
+    ...(query.clientId !== 'ALL' ? { clientId: query.clientId } : {}),
+    ...(query.dueFrom || query.dueTo
+      ? {
+          dueDate: {
+            ...(query.dueFrom ? { gte: query.dueFrom } : {}),
+            ...(query.dueTo ? { lte: query.dueTo } : {}),
+          },
+        }
+      : {}),
+  };
+
   const [
     installmentRows,
-    reminderJobs,
-    verifiedManualThisMonth,
-    capturedGatewayThisMonth,
-    processedRefundsThisMonth,
+    manualInstallmentGroups,
+    txInstallmentGroups,
+    refundInstallmentGroups,
+    reminderJobGroups,
+    verifiedManualThisMonthAgg,
+    capturedGatewayThisMonthAgg,
+    processedRefundsThisMonthAgg,
     clientRows,
     employeeRows,
   ] = await Promise.all([
     prisma.paymentInstallment.findMany({
-      where: {
-        workspaceId: context.workspaceId,
-        paymentSchedule: {
-          status: { in: ['ACTIVE', 'PARTIALLY_PAID', 'COMPLETED'] },
-        },
-        ...(query.clientId !== 'ALL' ? { clientId: query.clientId } : {}),
-        ...(query.dueFrom || query.dueTo
-          ? {
-              dueDate: {
-                ...(query.dueFrom ? { gte: query.dueFrom } : {}),
-                ...(query.dueTo ? { lte: query.dueTo } : {}),
-              },
-            }
-          : {}),
-      },
+      where: installmentWhere,
       include: {
         paymentSchedule: {
           select: {
@@ -267,54 +274,64 @@ export async function loadCollectionsDashboard(
             communicationPref: true,
           },
         },
-        manualPayments: {
-          select: { amount: true, verificationStatus: true },
-        },
-        transactions: {
-          select: { amount: true, gatewayStatus: true },
-        },
-        refunds: {
-          select: { amount: true, status: true },
-        },
-        paymentLinks: {
-          where: { status: { in: ['CREATED', 'PARTIALLY_PAID'] } },
-          orderBy: { createdAt: 'desc' },
-          select: { id: true, shortUrl: true, expiresAt: true },
-        },
-        reminderJobs: {
-          orderBy: { createdAt: 'desc' },
-          select: { status: true, dispatchedAt: true, createdAt: true },
-        },
       },
       orderBy: [{ dueDate: 'asc' }, { sequenceNumber: 'asc' }],
     }),
-    prisma.financeReminderJob.findMany({
-      where: { workspaceId: context.workspaceId },
-      select: { status: true },
+    prisma.manualPaymentRecord.groupBy({
+      by: ['paymentInstallmentId', 'verificationStatus'],
+      where: {
+        workspaceId: context.workspaceId,
+        verificationStatus: { in: ['VERIFIED', 'PENDING_VERIFICATION'] },
+        paymentInstallment: installmentWhere,
+      },
+      _sum: { amount: true },
     }),
-    prisma.manualPaymentRecord.findMany({
+    prisma.paymentTransaction.groupBy({
+      by: ['paymentInstallmentId'],
+      where: {
+        workspaceId: context.workspaceId,
+        gatewayStatus: 'CAPTURED',
+        paymentInstallment: installmentWhere,
+      },
+      _sum: { amount: true },
+    }),
+    prisma.paymentRefund.groupBy({
+      by: ['paymentInstallmentId'],
+      where: {
+        workspaceId: context.workspaceId,
+        status: 'PROCESSED',
+        paymentInstallment: installmentWhere,
+      },
+      _sum: { amount: true },
+    }),
+    prisma.financeReminderJob.groupBy({
+      by: ['status'],
+      where: { workspaceId: context.workspaceId },
+      _count: { _all: true },
+    }),
+    prisma.manualPaymentRecord.aggregate({
       where: {
         workspaceId: context.workspaceId,
         verificationStatus: 'VERIFIED',
         verifiedAt: { gte: monthStart },
       },
-      select: { amount: true },
+      _sum: { amount: true },
     }),
-    prisma.paymentTransaction.findMany({
+    prisma.paymentTransaction.aggregate({
       where: {
         workspaceId: context.workspaceId,
         gatewayStatus: 'CAPTURED',
         createdAt: { gte: monthStart },
       },
-      select: { amount: true },
+      _sum: { amount: true },
     }),
-    prisma.paymentRefund.findMany({
+    prisma.paymentRefund.aggregate({
       where: {
         workspaceId: context.workspaceId,
         status: 'PROCESSED',
         processedAt: { gte: monthStart },
       },
-      select: { amount: true },
+      _sum: { amount: true },
     }),
     prisma.driveClient.findMany({
       where: { workspaceId: context.workspaceId, status: 'ACTIVE' },
@@ -331,6 +348,36 @@ export async function loadCollectionsDashboard(
     findActiveFinanceWorkspaceUsers(context.workspaceId),
   ]);
 
+  const manualVerifiedMap = new Map<string, number>();
+  const pendingManualMap = new Map<string, number>();
+  for (const g of manualInstallmentGroups) {
+    const amt = parseDecimalToPaise(g._sum.amount?.toString() ?? '0');
+    if (g.verificationStatus === 'VERIFIED') {
+      manualVerifiedMap.set(
+        g.paymentInstallmentId,
+        (manualVerifiedMap.get(g.paymentInstallmentId) ?? 0) + amt
+      );
+    } else if (g.verificationStatus === 'PENDING_VERIFICATION') {
+      pendingManualMap.set(
+        g.paymentInstallmentId,
+        (pendingManualMap.get(g.paymentInstallmentId) ?? 0) + amt
+      );
+    }
+  }
+
+  const gatewayCapturedMap = new Map<string, number>(
+    txInstallmentGroups.map((g) => [
+      g.paymentInstallmentId,
+      parseDecimalToPaise(g._sum.amount?.toString() ?? '0'),
+    ])
+  );
+  const refundedMap = new Map<string, number>(
+    refundInstallmentGroups.map((g) => [
+      g.paymentInstallmentId,
+      parseDecimalToPaise(g._sum.amount?.toString() ?? '0'),
+    ])
+  );
+
   let totalOutstandingPaise = 0;
   let totalOverduePaise = 0;
   let dueTodayPaise = 0;
@@ -346,22 +393,10 @@ export async function loadCollectionsDashboard(
 
   for (const row of installmentRows) {
     const scheduledPaise = parseDecimalToPaise(row.amount.toString());
-    let manualVerified = 0;
-    let pendingManual = 0;
-
-    for (const p of row.manualPayments) {
-      const amt = parseDecimalToPaise(p.amount.toString());
-      if (p.verificationStatus === 'VERIFIED') manualVerified += amt;
-      else if (p.verificationStatus === 'PENDING_VERIFICATION')
-        pendingManual += amt;
-    }
-
-    const gatewayCaptured = row.transactions
-      .filter((t) => t.gatewayStatus === 'CAPTURED')
-      .reduce((s, t) => s + parseDecimalToPaise(t.amount.toString()), 0);
-    const refunded = row.refunds
-      .filter((r) => r.status === 'PROCESSED')
-      .reduce((s, r) => s + parseDecimalToPaise(r.amount.toString()), 0);
+    const manualVerified = manualVerifiedMap.get(row.id) ?? 0;
+    const pendingManual = pendingManualMap.get(row.id) ?? 0;
+    const gatewayCaptured = gatewayCapturedMap.get(row.id) ?? 0;
+    const refunded = refundedMap.get(row.id) ?? 0;
 
     const verifiedPaidPaise = Math.max(
       0,
@@ -432,18 +467,12 @@ export async function loadCollectionsDashboard(
     }
     clientMap.set(row.client.id, existingClientSummary);
 
-    const activeLink = row.paymentLinks.find(
-      (l) => l.shortUrl && (!l.expiresAt || l.expiresAt > now)
-    );
     const assignedEmployeeId =
       row.collectionAssigneeId || row.paymentSchedule.assignedEmployeeId || null;
     const assignedEmployeeName =
       row.collectionAssignee?.name ||
       row.paymentSchedule.assignedEmployee?.name ||
       null;
-
-    const dispatchedJobs = row.reminderJobs.filter((j) => j.dispatchedAt !== null);
-    const latestJob = row.reminderJobs[0] ?? null;
 
     allOpenItems.push({
       installmentId: row.id,
@@ -485,15 +514,11 @@ export async function loadCollectionsDashboard(
         (pref?.contactValidationStatus as ContactValidationStatus) || 'UNVERIFIED',
       preferredChannel:
         (pref?.preferredChannel as ReminderChannelPreference) || 'EMAIL',
-      activePaymentLinkId: activeLink?.id ?? null,
-      activePaymentLinkUrl: activeLink?.shortUrl ?? null,
-      lastReminderAt: latestJob?.dispatchedAt
-        ? latestJob.dispatchedAt.toISOString()
-        : latestJob?.createdAt
-          ? latestJob.createdAt.toISOString()
-          : null,
-      lastReminderStatus: latestJob?.status ?? null,
-      totalRemindersSent: dispatchedJobs.length,
+      activePaymentLinkId: null,
+      activePaymentLinkUrl: null,
+      lastReminderAt: null,
+      lastReminderStatus: null,
+      totalRemindersSent: 0,
     });
   }
 
@@ -564,35 +589,125 @@ export async function loadCollectionsDashboard(
     }
   });
 
-  const collectedManualMonth = verifiedManualThisMonth.reduce(
-    (s, p) => s + parseDecimalToPaise(p.amount.toString()),
-    0
+  const collectedManualMonth = parseDecimalToPaise(
+    verifiedManualThisMonthAgg._sum.amount?.toString() ?? '0'
   );
-  const collectedGatewayMonth = capturedGatewayThisMonth.reduce(
-    (s, t) => s + parseDecimalToPaise(t.amount.toString()),
-    0
+  const collectedGatewayMonth = parseDecimalToPaise(
+    capturedGatewayThisMonthAgg._sum.amount?.toString() ?? '0'
   );
-  const refundedMonth = processedRefundsThisMonth.reduce(
-    (s, r) => s + parseDecimalToPaise(r.amount.toString()),
-    0
+  const refundedMonth = parseDecimalToPaise(
+    processedRefundsThisMonthAgg._sum.amount?.toString() ?? '0'
   );
   const collectedThisMonthPaise = Math.max(
     0,
     collectedManualMonth + collectedGatewayMonth - refundedMonth
   );
 
-  const remindersDeliveredCount = reminderJobs.filter(
-    (j) => j.status === 'DELIVERED' || j.status === 'READ'
-  ).length;
-  const remindersSentCount = reminderJobs.filter((j) =>
-    ['SENT', 'ACCEPTED', 'DELIVERED', 'READ'].includes(j.status)
-  ).length;
-  const remindersFailedCount = reminderJobs.filter(
-    (j) => j.status === 'FAILED'
-  ).length;
+  let remindersDeliveredCount = 0;
+  let remindersSentCount = 0;
+  let remindersFailedCount = 0;
+  for (const jg of reminderJobGroups) {
+    const c = jg._count._all;
+    if (jg.status === 'DELIVERED' || jg.status === 'READ') {
+      remindersDeliveredCount += c;
+    }
+    if (['SENT', 'ACCEPTED', 'DELIVERED', 'READ'].includes(jg.status)) {
+      remindersSentCount += c;
+    }
+    if (jg.status === 'FAILED') {
+      remindersFailedCount += c;
+    }
+  }
 
   const totalCount = filtered.length;
   const start = (query.page - 1) * query.pageSize;
+  const pageItems = filtered.slice(start, start + query.pageSize);
+
+  if (pageItems.length > 0) {
+    const pageInstallmentIds = pageItems.map((i) => i.installmentId);
+    const [pageLinks, latestPageJobs, dispatchedJobGroups] = await Promise.all([
+      prisma.financePaymentLink.findMany({
+        where: {
+          workspaceId: context.workspaceId,
+          paymentInstallmentId: { in: pageInstallmentIds },
+          status: { in: ['CREATED', 'PARTIALLY_PAID'] },
+        },
+        orderBy: { createdAt: 'desc' },
+        select: {
+          id: true,
+          paymentInstallmentId: true,
+          shortUrl: true,
+          expiresAt: true,
+        },
+      }),
+      prisma.financeReminderJob.findMany({
+        where: {
+          workspaceId: context.workspaceId,
+          paymentInstallmentId: { in: pageInstallmentIds },
+        },
+        distinct: ['paymentInstallmentId'],
+        orderBy: { createdAt: 'desc' },
+        select: {
+          paymentInstallmentId: true,
+          status: true,
+          dispatchedAt: true,
+          createdAt: true,
+        },
+      }),
+      prisma.financeReminderJob.groupBy({
+        by: ['paymentInstallmentId'],
+        where: {
+          workspaceId: context.workspaceId,
+          paymentInstallmentId: { in: pageInstallmentIds },
+          dispatchedAt: { not: null },
+        },
+        _count: { _all: true },
+      }),
+    ]);
+
+    const activeLinkByInstallment = new Map<
+      string,
+      { id: string; shortUrl: string }
+    >();
+    for (const l of pageLinks) {
+      if (
+        !activeLinkByInstallment.has(l.paymentInstallmentId) &&
+        l.shortUrl &&
+        (!l.expiresAt || l.expiresAt > now)
+      ) {
+        activeLinkByInstallment.set(l.paymentInstallmentId, {
+          id: l.id,
+          shortUrl: l.shortUrl,
+        });
+      }
+    }
+
+    const latestJobByInstallment = new Map(
+      latestPageJobs.map((j) => [j.paymentInstallmentId, j])
+    );
+    const dispatchedCountByInstallment = new Map(
+      dispatchedJobGroups.map((g) => [g.paymentInstallmentId, g._count._all])
+    );
+
+    for (const item of pageItems) {
+      const link = activeLinkByInstallment.get(item.installmentId);
+      if (link) {
+        item.activePaymentLinkId = link.id;
+        item.activePaymentLinkUrl = link.shortUrl;
+      }
+      const latestJob = latestJobByInstallment.get(item.installmentId);
+      if (latestJob) {
+        item.lastReminderAt = latestJob.dispatchedAt
+          ? latestJob.dispatchedAt.toISOString()
+          : latestJob.createdAt
+            ? latestJob.createdAt.toISOString()
+            : null;
+        item.lastReminderStatus = latestJob.status;
+      }
+      item.totalRemindersSent =
+        dispatchedCountByInstallment.get(item.installmentId) ?? 0;
+    }
+  }
 
   return {
     context,
@@ -637,7 +752,7 @@ export async function loadCollectionsDashboard(
       remindersSentCount,
       remindersFailedCount,
     },
-    items: filtered.slice(start, start + query.pageSize),
+    items: pageItems,
     totalCount,
     page: query.page,
     pageSize: query.pageSize,
@@ -680,11 +795,16 @@ export async function assignInstallmentCollectionEmployee(
   let assigneeName: string | null = null;
   if (input.employeeId) {
     const employee = await prisma.user.findFirst({
-      where: { id: input.employeeId, status: 'ACTIVE' },
+      where: {
+        id: input.employeeId,
+        workspaceId: context.workspaceId,
+        status: 'ACTIVE',
+        deletedAt: null,
+      },
       select: { id: true, name: true },
     });
     if (!employee) {
-      throw new AuthError('Selected employee must be an active user.', 400);
+      throw new AuthError('Selected employee must be an active user in this workspace.', 400);
     }
     assigneeName = employee.name;
   }

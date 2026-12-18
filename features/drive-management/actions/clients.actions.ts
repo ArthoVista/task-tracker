@@ -241,49 +241,69 @@ export async function createDriveClientAction(
             ? input.documentSubfolders
             : [...DEFAULT_DOCUMENT_SUBFOLDERS];
 
-        for (const service of Array.from(new Set(services))) {
-          const servicePath = computeUpdatedFolderPath(rootFolder.path, service);
-          const serviceFolder = await tx.driveFolder.create({
-            data: {
+        const uniqueServices = Array.from(new Set(services));
+        const uniqueDocSubfolders = Array.from(new Set(docSubfolders));
+
+        if (uniqueServices.length > 0) {
+          // Level 1: batch service folders
+          const createdServiceFolders = await tx.driveFolder.createManyAndReturn({
+            data: uniqueServices.map((service) => ({
               workspaceId: WORKSPACE_ID,
               clientId: client.id,
               parentId: rootFolder.id,
               name: service,
               serviceName: service,
-              path: servicePath,
+              path: computeUpdatedFolderPath(rootFolder.path, service),
               isSensitive: false,
               ownerId: folderOwnerId,
-            },
+            })),
+            select: { id: true, name: true, path: true },
           });
 
-          const docsPath = computeUpdatedFolderPath(servicePath, 'Documents');
-          const docsFolder = await tx.driveFolder.create({
-            data: {
+          // Level 2: batch Documents folders
+          const createdDocsFolders = await tx.driveFolder.createManyAndReturn({
+            data: createdServiceFolders.map((svc) => ({
               workspaceId: WORKSPACE_ID,
               clientId: client.id,
-              parentId: serviceFolder.id,
+              parentId: svc.id,
               name: 'Documents',
-              serviceName: service,
-              path: docsPath,
+              serviceName: svc.name,
+              path: computeUpdatedFolderPath(svc.path, 'Documents'),
               isSensitive: false,
               ownerId: folderOwnerId,
-            },
+            })),
+            select: { id: true, serviceName: true, path: true },
           });
 
-          for (const sub of Array.from(new Set(docSubfolders))) {
-            const sensitiveSub = /^(PAN|KYC|Financial Documents)$/i.test(sub);
-            await tx.driveFolder.create({
-              data: {
-                workspaceId: WORKSPACE_ID,
-                clientId: client.id,
-                parentId: docsFolder.id,
-                name: sub,
-                serviceName: service,
-                path: computeUpdatedFolderPath(docsPath, sub),
-                isSensitive: sensitiveSub,
-                ownerId: folderOwnerId,
-              },
-            });
+          // Level 3: batch document subfolders
+          if (uniqueDocSubfolders.length > 0) {
+            const level3Payloads: Array<{
+              workspaceId: string;
+              clientId: string;
+              parentId: string;
+              name: string;
+              serviceName: string;
+              path: string;
+              isSensitive: boolean;
+              ownerId: string | null;
+            }> = [];
+            for (const docsFolder of createdDocsFolders) {
+              for (const sub of uniqueDocSubfolders) {
+                level3Payloads.push({
+                  workspaceId: WORKSPACE_ID,
+                  clientId: client.id,
+                  parentId: docsFolder.id,
+                  name: sub,
+                  serviceName: docsFolder.serviceName,
+                  path: computeUpdatedFolderPath(docsFolder.path, sub),
+                  isSensitive: /^(PAN|KYC|Financial Documents)$/i.test(sub),
+                  ownerId: folderOwnerId,
+                });
+              }
+            }
+            if (level3Payloads.length > 0) {
+              await tx.driveFolder.createMany({ data: level3Payloads });
+            }
           }
         }
       } else if (input.templateMode === 'CUSTOM_FOLDERS' && input.customPaths.length > 0) {
@@ -294,38 +314,76 @@ export async function createDriveClientAction(
           serviceName: '',
         });
 
+        const levels: Array<
+          Map<
+            string,
+            {
+              parentPath: string;
+              name: string;
+              serviceName: string;
+              path: string;
+              isSensitive: boolean;
+            }
+          >
+        > = [];
+
         for (const rawPath of input.customPaths) {
           const segments = rawPath
             .split('/')
             .map((s) => s.trim())
             .filter(Boolean);
-          let parent = createdByPath.get(rootFolder.path)!;
+          let parentPath = rootFolder.path;
+          let parentService = '';
 
           for (let i = 0; i < segments.length; i++) {
             const seg = segments[i];
             if (seg === '.' || seg === '..' || /[<>:"|?*]/.test(seg)) continue;
-            const nextPath = computeUpdatedFolderPath(parent.path, seg);
-            if (!createdByPath.has(nextPath)) {
-              const serviceName = i === 0 ? seg : parent.serviceName;
-              const node = await tx.driveFolder.create({
-                data: {
-                  workspaceId: WORKSPACE_ID,
-                  clientId: client.id,
-                  parentId: parent.id,
-                  name: seg,
-                  serviceName,
-                  path: nextPath,
-                  isSensitive: /^(PAN|KYC|Financial Documents)$/i.test(seg),
-                  ownerId: folderOwnerId,
-                },
-              });
-              createdByPath.set(nextPath, {
-                id: node.id,
-                path: node.path,
+            const nextPath = computeUpdatedFolderPath(parentPath, seg);
+            const serviceName = i === 0 ? seg : parentService;
+            if (!levels[i]) levels[i] = new Map();
+            if (!levels[i].has(nextPath) && !createdByPath.has(nextPath)) {
+              levels[i].set(nextPath, {
+                parentPath,
+                name: seg,
                 serviceName,
+                path: nextPath,
+                isSensitive: /^(PAN|KYC|Financial Documents)$/i.test(seg),
               });
             }
-            parent = createdByPath.get(nextPath)!;
+            parentPath = nextPath;
+            parentService = serviceName;
+          }
+        }
+
+        for (const depthMap of levels) {
+          if (!depthMap || depthMap.size === 0) continue;
+          const batchData = Array.from(depthMap.values())
+            .map((item) => {
+              const parent = createdByPath.get(item.parentPath);
+              if (!parent) return null;
+              return {
+                workspaceId: WORKSPACE_ID,
+                clientId: client.id,
+                parentId: parent.id,
+                name: item.name,
+                serviceName: item.serviceName,
+                path: item.path,
+                isSensitive: item.isSensitive,
+                ownerId: folderOwnerId,
+              };
+            })
+            .filter((x): x is NonNullable<typeof x> => x !== null);
+          if (batchData.length === 0) continue;
+          const inserted = await tx.driveFolder.createManyAndReturn({
+            data: batchData,
+            select: { id: true, path: true, serviceName: true },
+          });
+          for (const node of inserted) {
+            createdByPath.set(node.path, {
+              id: node.id,
+              path: node.path,
+              serviceName: node.serviceName,
+            });
           }
         }
       }
@@ -406,23 +464,18 @@ export async function updateDriveClientAction(
         if (root) {
           const oldPrefix = root.path;
           const newPrefix = `/${input.name}`;
-          const clientFolders = await tx.driveFolder.findMany({
-            where: { clientId: existing.id },
-            select: { id: true, path: true },
-          });
+          const oldLikePrefix = `${oldPrefix}/`;
           await tx.driveFolder.update({
             where: { id: root.id },
             data: { name: input.name, path: newPrefix },
           });
-          for (const f of clientFolders) {
-            if (f.id === root.id) continue;
-            if (f.path.startsWith(`${oldPrefix}/`)) {
-              await tx.driveFolder.update({
-                where: { id: f.id },
-                data: { path: `${newPrefix}${f.path.slice(oldPrefix.length)}` },
-              });
-            }
-          }
+          await tx.$executeRaw`
+            UPDATE "DriveFolder"
+            SET "path" = ${newPrefix} || SUBSTRING("path" FROM ${oldPrefix.length + 1})
+            WHERE "clientId" = ${existing.id}
+              AND "id" <> ${root.id}
+              AND LEFT("path", ${oldLikePrefix.length}) = ${oldLikePrefix}
+          `;
         }
       }
 

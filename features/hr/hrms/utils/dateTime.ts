@@ -82,6 +82,54 @@ export function formatTimeHhMmInTimezone(
 }
 
 /**
+ * Formats `hh:mm AM/PM` inside the configured IANA timezone for readable report displays.
+ */
+export function formatTime12hInTimezone(
+  date: Date,
+  timeZone = DEFAULT_TIMEZONE
+): string {
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    });
+    return formatter.format(date);
+  } catch {
+    const hhMm = formatTimeHhMmInTimezone(date, timeZone);
+    const [hh, mm] = hhMm.split(':').map((n) => Number.parseInt(n, 10));
+    return formatMinutesOfDay12h((hh || 0) * 60 + (mm || 0));
+  }
+}
+
+/**
+ * Returns minutes since local midnight (0..1439) for a Date in the configured timezone.
+ */
+export function getMinutesOfDayInTimezone(
+  date: Date,
+  timeZone = DEFAULT_TIMEZONE
+): number {
+  const hhMm = formatTimeHhMmInTimezone(date, timeZone);
+  const [hh, mm] = hhMm.split(':').map((n) => Number.parseInt(n, 10));
+  const normalizedHour = Number.isFinite(hh) ? hh % 24 : 0;
+  const normalizedMinute = Number.isFinite(mm) ? mm : 0;
+  return normalizedHour * 60 + normalizedMinute;
+}
+
+/**
+ * Formats minutes since midnight (0..1439) as `hh:mm AM/PM`.
+ */
+export function formatMinutesOfDay12h(totalMinutes: number): string {
+  const clamped = ((Math.round(totalMinutes) % 1440) + 1440) % 1440;
+  const hours24 = Math.floor(clamped / 60);
+  const mins = clamped % 60;
+  const period = hours24 >= 12 ? 'PM' : 'AM';
+  const hours12 = hours24 % 12 === 0 ? 12 : hours24 % 12;
+  return `${String(hours12).padStart(2, '0')}:${String(mins).padStart(2, '0')} ${period}`;
+}
+
+/**
  * Converts a `YYYY-MM-DD` dateKey + `HH:MM` wall-clock time in any configured IANA timezone into a UTC `Date`.
  */
 export function parseZonedDateTime(
@@ -149,8 +197,8 @@ export function evaluateCheckInLateness(params: {
  * - Rejects check-out times earlier than or equal to check-in time.
  * - Uses both `halfDayHoursThreshold` and `requiredDailyHours`:
  *   * `< halfDayHoursThreshold` -> `ABSENT`
- *   * `>= halfDayHoursThreshold` and `< fullDayMinHours` -> `HALF_DAY`
- *   * `>= fullDayMinHours` -> `LATE` (if checked in late) or `PRESENT`
+ *   * When `lateAsHalfDay && wasLate`: `< requiredDailyHours` -> `HALF_DAY`, `>= requiredDailyHours` -> `LATE` (full day credit once daily target is met)
+ *   * When on time (or `!lateAsHalfDay`): `>= halfDayHoursThreshold` and `< fullDayMinHours` -> `HALF_DAY`, `>= fullDayMinHours` -> `LATE` / `PRESENT`
  *   where `fullDayMinHours = Math.max(halfDayHoursThreshold, requiredDailyHours - 0.25)` so minor early-out (< 15m, e.g. 7.9h) is not penalized as HALF_DAY.
  */
 export function computeCheckoutMetrics(params: {
@@ -187,7 +235,7 @@ export function computeCheckoutMetrics(params: {
   if (workHours < halfDayMin) {
     status = 'ABSENT';
   } else if (params.lateAsHalfDay && params.wasLate) {
-    status = 'HALF_DAY';
+    status = workHours >= params.requiredDailyHours ? 'LATE' : 'HALF_DAY';
   } else if (workHours < fullDayMin) {
     status = 'HALF_DAY';
   } else {

@@ -413,6 +413,7 @@ export interface NotificationItem {
   actorId?: string | null;
   readAt?: string | null;
   archivedAt?: string | null;
+  createdAt?: string | null;
 }
 
 export interface WorkspaceSettings {

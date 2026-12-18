@@ -378,15 +378,47 @@ export async function getOffboardingDashboardData(
     .toISOString()
     .slice(0, 10);
 
-  const [allCasesSummary, total, rows] = await Promise.all([
-    prisma.offboardingCase.findMany({
-      where: { workspaceId },
-      select: {
-        status: true,
-        lastWorkingDay: true,
-        handoverCompletedAt: true,
-        approvals: { select: { status: true } },
+  const activeStatuses: OffboardingCaseStatusKey[] = [
+    'INITIATED',
+    'IN_PROGRESS',
+    'PENDING_APPROVAL',
+  ];
+
+  const [
+    activeCasesCount,
+    pendingApprovalsCount,
+    upcomingLastWorkingDaysCount,
+    inProgressHandoversCount,
+    completedExitsCount,
+    total,
+    rows,
+  ] = await Promise.all([
+    prisma.offboardingCase.count({
+      where: { workspaceId, status: { in: activeStatuses } },
+    }),
+    prisma.offboardingCase.count({
+      where: {
+        workspaceId,
+        status: { in: activeStatuses },
+        approvals: { some: { status: 'PENDING' } },
       },
+    }),
+    prisma.offboardingCase.count({
+      where: {
+        workspaceId,
+        status: { in: activeStatuses },
+        lastWorkingDay: { gte: todayYmd, lte: next14Ymd },
+      },
+    }),
+    prisma.offboardingCase.count({
+      where: {
+        workspaceId,
+        status: { in: activeStatuses },
+        handoverCompletedAt: null,
+      },
+    }),
+    prisma.offboardingCase.count({
+      where: { workspaceId, status: 'COMPLETED' },
     }),
     prisma.offboardingCase.count({ where }),
     prisma.offboardingCase.findMany({
@@ -398,21 +430,13 @@ export async function getOffboardingDashboardData(
     }),
   ]);
 
-  const activeStatuses = new Set(['INITIATED', 'IN_PROGRESS', 'PENDING_APPROVAL']);
-  const activeCases = allCasesSummary.filter((c) => activeStatuses.has(c.status));
-
   return {
     metrics: {
-      activeCases: activeCases.length,
-      pendingApprovals: activeCases.filter((c) =>
-        c.approvals.some((a) => a.status === 'PENDING')
-      ).length,
-      upcomingLastWorkingDays: activeCases.filter(
-        (c) => c.lastWorkingDay >= todayYmd && c.lastWorkingDay <= next14Ymd
-      ).length,
-      inProgressHandovers: activeCases.filter((c) => c.handoverCompletedAt === null)
-        .length,
-      completedExits: allCasesSummary.filter((c) => c.status === 'COMPLETED').length,
+      activeCases: activeCasesCount,
+      pendingApprovals: pendingApprovalsCount,
+      upcomingLastWorkingDays: upcomingLastWorkingDaysCount,
+      inProgressHandovers: inProgressHandoversCount,
+      completedExits: completedExitsCount,
     },
     cases: {
       items: rows.map(serializeOffboardingCase),
@@ -669,32 +693,40 @@ export async function getOffboardingHandoverInventory(
     vaultMemberships,
     activeVaultDeviceCount,
   ] = await Promise.all([
-    prisma.user.findUnique({
-      where: { id: employeeId },
+    prisma.user.findFirst({
+      where: { id: employeeId, workspaceId },
       select: { status: true, tokenVersion: true },
     }),
     prisma.project.findMany({
-      where: { ownerId: employeeId },
+      where: { ownerId: employeeId, department: { workspaceId } },
       select: {
         id: true,
         code: true,
         name: true,
         status: true,
-        tasks: {
-          where: { status: { not: 'Completed' } },
-          select: { id: true },
+        _count: {
+          select: {
+            tasks: { where: { status: { not: 'Completed' } } },
+          },
         },
       },
       orderBy: { name: 'asc' },
     }),
     prisma.projectMember.findMany({
-      where: { userId: employeeId },
+      where: {
+        userId: employeeId,
+        project: { department: { workspaceId } },
+      },
       include: {
         project: { select: { id: true, code: true, name: true, ownerId: true } },
       },
     }),
     prisma.task.findMany({
-      where: { assigneeId: employeeId, status: { not: 'Completed' } },
+      where: {
+        assigneeId: employeeId,
+        status: { not: 'Completed' },
+        project: { department: { workspaceId } },
+      },
       select: {
         id: true,
         code: true,
@@ -706,8 +738,16 @@ export async function getOffboardingHandoverInventory(
       },
       orderBy: { dueDate: 'asc' },
     }),
-    prisma.task.count({ where: { assignedById: employeeId } }),
-    prisma.task.count({ where: { assigneeId: employeeId, status: 'Completed' } }),
+    prisma.task.count({
+      where: { assignedById: employeeId, project: { department: { workspaceId } } },
+    }),
+    prisma.task.count({
+      where: {
+        assigneeId: employeeId,
+        status: 'Completed',
+        project: { department: { workspaceId } },
+      },
+    }),
     prisma.team.findMany({
       where: { workspaceId, leadId: employeeId },
       select: { id: true, name: true, department: { select: { name: true } } },
@@ -746,7 +786,7 @@ export async function getOffboardingHandoverInventory(
       code: p.code,
       name: p.name,
       status: p.status,
-      openTaskCount: p.tasks.length,
+      openTaskCount: p._count.tasks,
     })),
     memberProjects: memberships.map((m) => ({
       id: m.project.id,

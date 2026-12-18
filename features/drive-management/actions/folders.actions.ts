@@ -246,25 +246,20 @@ export async function renameDriveFolderAction(
     }
 
     const updatedList = await prisma.$transaction(async (tx) => {
-      const siblings = await tx.driveFolder.findMany({
-        where: {
-          clientId: folder.clientId,
-          path: { startsWith: `${oldPath}/` },
-        },
-        select: { id: true, path: true },
-      });
+      const oldLikePrefix = `${oldPath}/`;
 
       await tx.driveFolder.update({
         where: { id: folder.id },
         data: { name: parsed.data.name, path: newPath },
       });
 
-      for (const child of siblings) {
-        await tx.driveFolder.update({
-          where: { id: child.id },
-          data: { path: `${newPath}${child.path.slice(oldPath.length)}` },
-        });
-      }
+      await tx.$executeRaw`
+        UPDATE "DriveFolder"
+        SET "path" = ${newPath} || SUBSTRING("path" FROM ${oldPath.length + 1})
+        WHERE "clientId" = ${folder.clientId}
+          AND "id" <> ${folder.id}
+          AND LEFT("path", ${oldLikePrefix.length}) = ${oldLikePrefix}
+      `;
 
       return tx.driveFolder.findMany({
         where: { clientId: folder.clientId, workspaceId: WORKSPACE_ID, isArchived: false },
@@ -391,10 +386,7 @@ export async function moveDriveFolderAction(
     }
 
     const folders = await prisma.$transaction(async (tx) => {
-      const descendants = await tx.driveFolder.findMany({
-        where: { clientId: folder.clientId, path: { startsWith: `${oldPath}/` } },
-        select: { id: true, path: true },
-      });
+      const oldLikePrefix = `${oldPath}/`;
 
       await tx.driveFolder.update({
         where: { id: folder.id },
@@ -405,12 +397,13 @@ export async function moveDriveFolderAction(
         },
       });
 
-      for (const child of descendants) {
-        await tx.driveFolder.update({
-          where: { id: child.id },
-          data: { path: `${newPath}${child.path.slice(oldPath.length)}` },
-        });
-      }
+      await tx.$executeRaw`
+        UPDATE "DriveFolder"
+        SET "path" = ${newPath} || SUBSTRING("path" FROM ${oldPath.length + 1})
+        WHERE "clientId" = ${folder.clientId}
+          AND "id" <> ${folder.id}
+          AND LEFT("path", ${oldLikePrefix.length}) = ${oldLikePrefix}
+      `;
 
       return tx.driveFolder.findMany({
         where: { clientId: folder.clientId, workspaceId: WORKSPACE_ID, isArchived: false },

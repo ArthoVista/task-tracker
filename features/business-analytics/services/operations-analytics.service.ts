@@ -63,6 +63,14 @@ export async function queryOperationsAnalytics(params: {
   const defaults = await resolveAnalyticsWorkspaceDefaults(context.workspaceId);
   const todayIso = toIsoDateInTimezone(new Date(), defaults.timezone);
 
+  const projectScopeFilter = {
+    department: {
+      workspaceId: context.workspaceId,
+      ...(departmentId ? { id: departmentId } : {}),
+    },
+    ...(projectId ? { id: projectId } : {}),
+  };
+
   const [
     departments,
     users,
@@ -79,9 +87,15 @@ export async function queryOperationsAnalytics(params: {
       select: { id: true, name: true, isActive: true },
       orderBy: { name: 'asc' },
     }),
-    // Strictly non-confidential employee projection
+    // Strictly non-confidential active employee projection
     prisma.user.findMany({
-      where: { workspaceId: context.workspaceId, deletedAt: null },
+      where: {
+        workspaceId: context.workspaceId,
+        deletedAt: null,
+        status: 'ACTIVE',
+        offboardedAt: null,
+        ...(departmentId ? { departmentId } : {}),
+      },
       select: {
         id: true,
         name: true,
@@ -109,11 +123,9 @@ export async function queryOperationsAnalytics(params: {
       orderBy: { name: 'asc' },
     }),
     prisma.task.findMany({
-      where: { project: { department: { workspaceId: context.workspaceId } } },
+      where: { project: projectScopeFilter },
       select: {
         id: true,
-        code: true,
-        title: true,
         projectId: true,
         project: {
           select: {
@@ -132,7 +144,11 @@ export async function queryOperationsAnalytics(params: {
       },
     }),
     prisma.projectMilestone.findMany({
-      where: { workspaceId: context.workspaceId },
+      where: {
+        workspaceId: context.workspaceId,
+        ...(projectId ? { projectId } : {}),
+        ...(departmentId ? { project: { departmentId } } : {}),
+      },
       select: {
         id: true,
         milestoneReference: true,
@@ -144,7 +160,7 @@ export async function queryOperationsAnalytics(params: {
       },
     }),
     prisma.taskHistory.findMany({
-      where: { task: { project: { department: { workspaceId: context.workspaceId } } } },
+      where: { task: { project: projectScopeFilter } },
       select: {
         id: true,
         action: true,
@@ -164,7 +180,11 @@ export async function queryOperationsAnalytics(params: {
       take: 120,
     }),
     prisma.milestoneReleaseHistory.findMany({
-      where: { workspaceId: context.workspaceId },
+      where: {
+        workspaceId: context.workspaceId,
+        ...(projectId ? { projectId } : {}),
+        ...(departmentId ? { project: { departmentId } } : {}),
+      },
       // Exclude actorEmail and paymentSnapshotJson for privacy & Finance confidentiality
       select: {
         id: true,
@@ -204,8 +224,8 @@ export async function queryOperationsAnalytics(params: {
       : { isoDate: null, ms: null };
     return {
       id: t.id,
-      code: t.code,
-      title: t.title,
+      code: '',
+      title: '',
       projectId: t.projectId,
       projectName: t.project.name,
       departmentId: t.project.departmentId,

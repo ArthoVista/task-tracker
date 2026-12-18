@@ -308,6 +308,7 @@ export async function loadReconciliationData(
         resolvedBy: { select: { name: true } },
       },
       orderBy: { detectedAt: 'desc' },
+      take: 200,
     }),
     prisma.paymentWebhookEvent.findMany({
       where: { workspaceId: context.workspaceId },
@@ -376,14 +377,34 @@ export async function runPaymentReconciliationScan(
   const [txRows, linkRows, refundRows, existingOpenIssues] = await Promise.all([
     prisma.paymentTransaction.findMany({
       where: { workspaceId: context.workspaceId },
-      include: { paymentSchedule: { select: { currency: true } } },
+      select: {
+        id: true,
+        razorpayPaymentId: true,
+        amount: true,
+        currency: true,
+        gatewayStatus: true,
+        paymentScheduleId: true,
+        paymentSchedule: { select: { currency: true } },
+      },
     }),
     prisma.financePaymentLink.findMany({
       where: { workspaceId: context.workspaceId },
+      select: {
+        id: true,
+        razorpayPaymentLinkId: true,
+        status: true,
+        expiresAt: true,
+      },
     }),
     prisma.paymentRefund.findMany({
       where: { workspaceId: context.workspaceId },
-      include: { paymentTransaction: { select: { amount: true } } },
+      select: {
+        id: true,
+        razorpayRefundId: true,
+        status: true,
+        amount: true,
+        paymentTransaction: { select: { amount: true } },
+      },
     }),
     prisma.paymentReconciliationIssue.findMany({
       where: {
@@ -474,49 +495,49 @@ export async function runPaymentReconciliationScan(
   if (newIssuesToCreate.length > 0) {
     const year = new Date().getUTCFullYear();
     const prefix = `REC-${year}-`;
-    const latest = await prisma.paymentReconciliationIssue.findFirst({
-      where: {
-        workspaceId: context.workspaceId,
-        issueReference: { startsWith: prefix },
-      },
-      orderBy: { issueReference: 'desc' },
-      select: { issueReference: true },
-    });
-    let nextNum = 1;
-    if (latest?.issueReference) {
-      const parsed = Number.parseInt(
-        latest.issueReference.slice(prefix.length),
-        10
-      );
-      if (Number.isFinite(parsed) && parsed >= 1) nextNum = parsed + 1;
-    }
+    createdCount = await prisma.$transaction(async (tx) => {
+      const latest = await tx.paymentReconciliationIssue.findFirst({
+        where: { issueReference: { startsWith: prefix } },
+        orderBy: { issueReference: 'desc' },
+        select: { issueReference: true },
+      });
+      let nextNum = 1;
+      if (latest?.issueReference) {
+        const parsed = Number.parseInt(
+          latest.issueReference.slice(prefix.length),
+          10
+        );
+        if (Number.isFinite(parsed) && parsed >= 1) nextNum = parsed + 1;
+      }
 
-    await prisma.paymentReconciliationIssue.createMany({
-      data: newIssuesToCreate.map((item, idx) => ({
-        workspaceId: context.workspaceId,
-        issueReference: `${prefix}${String(nextNum + idx).padStart(4, '0')}`,
-        issueType: item.issueType,
-        severity: item.severity,
-        status: 'OPEN',
-        paymentTransactionId: item.paymentTransactionId ?? null,
-        paymentRefundId: item.paymentRefundId ?? null,
-        financePaymentLinkId: item.financePaymentLinkId ?? null,
-        razorpayPaymentId: item.razorpayPaymentId ?? null,
-        razorpayPaymentLinkId: item.razorpayPaymentLinkId ?? null,
-        razorpayRefundId: item.razorpayRefundId ?? null,
-        expectedAmount:
-          typeof item.expectedAmountPaise === 'number'
-            ? new Prisma.Decimal(paiseToDecimalString(item.expectedAmountPaise))
-            : null,
-        actualAmount:
-          typeof item.actualAmountPaise === 'number'
-            ? new Prisma.Decimal(paiseToDecimalString(item.actualAmountPaise))
-            : null,
-        currency: item.currency,
-        description: item.description,
-      })),
+      const result = await tx.paymentReconciliationIssue.createMany({
+        data: newIssuesToCreate.map((item, idx) => ({
+          workspaceId: context.workspaceId,
+          issueReference: `${prefix}${String(nextNum + idx).padStart(4, '0')}`,
+          issueType: item.issueType,
+          severity: item.severity,
+          status: 'OPEN',
+          paymentTransactionId: item.paymentTransactionId ?? null,
+          paymentRefundId: item.paymentRefundId ?? null,
+          financePaymentLinkId: item.financePaymentLinkId ?? null,
+          razorpayPaymentId: item.razorpayPaymentId ?? null,
+          razorpayPaymentLinkId: item.razorpayPaymentLinkId ?? null,
+          razorpayRefundId: item.razorpayRefundId ?? null,
+          expectedAmount:
+            typeof item.expectedAmountPaise === 'number'
+              ? new Prisma.Decimal(paiseToDecimalString(item.expectedAmountPaise))
+              : null,
+          actualAmount:
+            typeof item.actualAmountPaise === 'number'
+              ? new Prisma.Decimal(paiseToDecimalString(item.actualAmountPaise))
+              : null,
+          currency: item.currency,
+          description: item.description,
+        })),
+        skipDuplicates: true,
+      });
+      return result.count;
     });
-    createdCount = newIssuesToCreate.length;
   }
 
   await recordAuditLog({

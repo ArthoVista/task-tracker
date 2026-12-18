@@ -43,7 +43,10 @@ import {
   restoreDocumentVersionSchema,
 } from '../schemas';
 import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
-import { assertDriveFolderAccess } from '../services/authorization.service';
+import {
+  assertDriveFolderAccess,
+  checkDriveFoldersAccessBatch,
+} from '../services/authorization.service';
 import type {
   BulkDocumentOperationResultDTO,
   DriveDocumentDTO,
@@ -1158,12 +1161,13 @@ export async function deleteDriveDocumentAction(
 
     await prisma.driveDocument.delete({ where: { id: doc.id } });
     if (doc.storageProvider === 'LOCAL_PRIVATE') {
-      const keys = new Set<string>([
-        doc.storageKey,
-        ...doc.versions.map((v) => v.storageKey),
-      ]);
-      for (const k of keys) {
-        if (k) await deletePrivateDriveObject(k);
+      const keyList = Array.from(
+        new Set<string>([doc.storageKey, ...doc.versions.map((v) => v.storageKey)])
+      ).filter(Boolean);
+      for (let i = 0; i < keyList.length; i += 5) {
+        await Promise.all(
+          keyList.slice(i, i + 5).map((k) => deletePrivateDriveObject(k))
+        );
       }
     }
 
@@ -1226,43 +1230,64 @@ export async function bulkDocumentOperationAction(
       include: { versions: { select: { storageKey: true } } },
     });
 
+    const requiredCap = operation === 'DELETE' ? 'DELETE' : 'EDIT';
+    const accessMap = await checkDriveFoldersAccessBatch(
+      user,
+      docs.map((doc) => ({ folderId: doc.folderId, capability: requiredCap })),
+      workspaceId
+    );
+
     const results: BulkDocumentOperationResultDTO['results'] = [];
+    const resultsByDocId = new Map<
+      string,
+      BulkDocumentOperationResultDTO['results'][number]
+    >();
     const pendingLogs: Parameters<typeof recordDriveActivityLogsBatch>[0] = [];
     let succeededCount = 0;
     let deniedCount = 0;
     let failedCount = 0;
 
+    const authorizedDocs: typeof docs = [];
     for (const doc of docs) {
-      const requiredCap = operation === 'DELETE' ? 'DELETE' : 'EDIT';
       try {
-        await assertDriveFolderAccess(user, doc.folderId, requiredCap, workspaceId);
+        await assertDriveFolderAccess(user, doc.folderId, requiredCap, workspaceId, accessMap);
+        authorizedDocs.push(doc);
       } catch {
         deniedCount += 1;
-        results.push({
+        resultsByDocId.set(doc.id, {
           documentId: doc.id,
           name: doc.name,
           status: 'DENIED',
           message: `Missing ${requiredCap} capability on source folder.`,
         });
-        continue;
       }
+    }
 
-      try {
-        if (operation === 'MOVE' && targetFolder) {
-          if (doc.clientId !== targetFolder.clientId) {
-            failedCount += 1;
-            results.push({
-              documentId: doc.id,
-              name: doc.name,
-              status: 'FAILED',
-              message: 'Cannot move across different clients.',
-            });
-            continue;
-          }
-          await prisma.driveDocument.update({
-            where: { id: doc.id },
-            data: { folderId: targetFolder.id, localModifiedAt: new Date() },
+    const now = new Date();
+    if (operation === 'MOVE' && targetFolder && authorizedDocs.length > 0) {
+      const eligibleMoveDocs: typeof docs = [];
+      for (const doc of authorizedDocs) {
+        if (doc.clientId !== targetFolder.clientId) {
+          failedCount += 1;
+          resultsByDocId.set(doc.id, {
+            documentId: doc.id,
+            name: doc.name,
+            status: 'FAILED',
+            message: 'Cannot move across different clients.',
           });
+        } else {
+          eligibleMoveDocs.push(doc);
+        }
+      }
+      if (eligibleMoveDocs.length > 0) {
+        await prisma.driveDocument.updateMany({
+          where: {
+            id: { in: eligibleMoveDocs.map((d) => d.id) },
+            workspaceId,
+          },
+          data: { folderId: targetFolder.id, localModifiedAt: now },
+        });
+        for (const doc of eligibleMoveDocs) {
           pendingLogs.push({
             workspaceId,
             actorId: user.id,
@@ -1272,50 +1297,149 @@ export async function bulkDocumentOperationAction(
             documentId: doc.id,
             targetLabel: `Bulk move: ${doc.name} -> ${targetFolder.path}`,
           });
-        } else if (operation === 'ARCHIVE' || operation === 'RESTORE') {
-          const isArchived = operation === 'ARCHIVE';
-          await prisma.driveDocument.update({
-            where: { id: doc.id },
-            data: { isArchived, localModifiedAt: new Date() },
-          });
-          pendingLogs.push({
-            workspaceId,
-            actorId: user.id,
-            action: 'DOCUMENT_ARCHIVED',
-            clientId: doc.clientId,
-            folderId: doc.folderId,
+          succeededCount += 1;
+          resultsByDocId.set(doc.id, {
             documentId: doc.id,
-            targetLabel: `Bulk ${operation.toLowerCase()}: ${doc.name}`,
+            name: doc.name,
+            status: 'OK',
+            message: `${operation} completed`,
           });
-        } else if (operation === 'UPDATE_METADATA') {
-          await prisma.driveDocument.update({
-            where: { id: doc.id },
-            data: { description: description ?? doc.description, localModifiedAt: new Date() },
-          });
-          pendingLogs.push({
-            workspaceId,
-            actorId: user.id,
-            action: 'DOCUMENT_RENAMED',
-            clientId: doc.clientId,
-            folderId: doc.folderId,
+        }
+      }
+    } else if (
+      (operation === 'ARCHIVE' || operation === 'RESTORE') &&
+      authorizedDocs.length > 0
+    ) {
+      const isArchived = operation === 'ARCHIVE';
+      await prisma.driveDocument.updateMany({
+        where: { id: { in: authorizedDocs.map((d) => d.id) }, workspaceId },
+        data: { isArchived, localModifiedAt: now },
+      });
+      for (const doc of authorizedDocs) {
+        pendingLogs.push({
+          workspaceId,
+          actorId: user.id,
+          action: 'DOCUMENT_ARCHIVED',
+          clientId: doc.clientId,
+          folderId: doc.folderId,
+          documentId: doc.id,
+          targetLabel: `Bulk ${operation.toLowerCase()}: ${doc.name}`,
+        });
+        succeededCount += 1;
+        resultsByDocId.set(doc.id, {
+          documentId: doc.id,
+          name: doc.name,
+          status: 'OK',
+          message: `${operation} completed`,
+        });
+      }
+    } else if (
+      operation === 'UPDATE_METADATA' &&
+      authorizedDocs.length > 0
+    ) {
+      await prisma.driveDocument.updateMany({
+        where: { id: { in: authorizedDocs.map((d) => d.id) }, workspaceId },
+        data: {
+          ...(description !== undefined ? { description } : {}),
+          localModifiedAt: now,
+        },
+      });
+      for (const doc of authorizedDocs) {
+        pendingLogs.push({
+          workspaceId,
+          actorId: user.id,
+          action: 'DOCUMENT_RENAMED',
+          clientId: doc.clientId,
+          folderId: doc.folderId,
+          documentId: doc.id,
+          targetLabel: `Bulk metadata update: ${doc.name}`,
+        });
+        succeededCount += 1;
+        resultsByDocId.set(doc.id, {
+          documentId: doc.id,
+          name: doc.name,
+          status: 'OK',
+          message: `${operation} completed`,
+        });
+      }
+    } else if (operation === 'DELETE' && authorizedDocs.length > 0) {
+      const googleDocs = authorizedDocs.filter(
+        (d) => d.storageProvider === 'GOOGLE_DRIVE' && Boolean(d.googleFileId)
+      );
+      const googleFailedByDocId = new Map<string, string>();
+      if (googleDocs.length > 0) {
+        try {
+          const { accessToken } = await getValidWorkspaceGoogleToken(workspaceId);
+          for (let i = 0; i < googleDocs.length; i += 4) {
+            const chunk = googleDocs.slice(i, i + 4);
+            const settled = await Promise.allSettled(
+              chunk.map((doc) =>
+                deleteGoogleDriveFile({
+                  token: accessToken,
+                  fileId: doc.googleFileId!,
+                })
+              )
+            );
+            settled.forEach((res, idx) => {
+              if (res.status === 'rejected') {
+                const doc = chunk[idx];
+                googleFailedByDocId.set(
+                  doc.id,
+                  res.reason instanceof Error
+                    ? res.reason.message
+                    : 'Operation failed'
+                );
+              }
+            });
+          }
+        } catch (err) {
+          const errMsg =
+            err instanceof Error ? err.message : 'Operation failed';
+          for (const doc of googleDocs) {
+            googleFailedByDocId.set(doc.id, errMsg);
+          }
+        }
+      }
+
+      const docsToDelete: typeof docs = [];
+      for (const doc of authorizedDocs) {
+        const failMsg = googleFailedByDocId.get(doc.id);
+        if (failMsg) {
+          failedCount += 1;
+          resultsByDocId.set(doc.id, {
             documentId: doc.id,
-            targetLabel: `Bulk metadata update: ${doc.name}`,
+            name: doc.name,
+            status: 'FAILED',
+            message: failMsg,
           });
-        } else if (operation === 'DELETE') {
-          if (doc.storageProvider === 'GOOGLE_DRIVE' && doc.googleFileId) {
-            const { accessToken } = await getValidWorkspaceGoogleToken(workspaceId);
-            await deleteGoogleDriveFile({ token: accessToken, fileId: doc.googleFileId });
-          }
-          await prisma.driveDocument.delete({ where: { id: doc.id } });
-          if (doc.storageProvider === 'LOCAL_PRIVATE') {
-            const keys = new Set<string>([
-              doc.storageKey,
-              ...doc.versions.map((v) => v.storageKey),
-            ]);
-            for (const k of keys) {
-              if (k) await deletePrivateDriveObject(k);
-            }
-          }
+        } else {
+          docsToDelete.push(doc);
+        }
+      }
+
+      if (docsToDelete.length > 0) {
+        await prisma.driveDocument.deleteMany({
+          where: {
+            id: { in: docsToDelete.map((d) => d.id) },
+            workspaceId,
+          },
+        });
+
+        const storageKeys = Array.from(
+          new Set(
+            docsToDelete
+              .filter((d) => d.storageProvider === 'LOCAL_PRIVATE')
+              .flatMap((d) => [d.storageKey, ...d.versions.map((v) => v.storageKey)])
+              .filter(Boolean)
+          )
+        );
+        for (let i = 0; i < storageKeys.length; i += 5) {
+          await Promise.allSettled(
+            storageKeys.slice(i, i + 5).map((k) => deletePrivateDriveObject(k))
+          );
+        }
+
+        for (const doc of docsToDelete) {
           pendingLogs.push({
             workspaceId,
             actorId: user.id,
@@ -1324,24 +1448,20 @@ export async function bulkDocumentOperationAction(
             folderId: doc.folderId,
             targetLabel: `Bulk delete: ${doc.name}`,
           });
+          succeededCount += 1;
+          resultsByDocId.set(doc.id, {
+            documentId: doc.id,
+            name: doc.name,
+            status: 'OK',
+            message: `${operation} completed`,
+          });
         }
-
-        succeededCount += 1;
-        results.push({
-          documentId: doc.id,
-          name: doc.name,
-          status: 'OK',
-          message: `${operation} completed`,
-        });
-      } catch (err) {
-        failedCount += 1;
-        results.push({
-          documentId: doc.id,
-          name: doc.name,
-          status: 'FAILED',
-          message: err instanceof Error ? err.message : 'Operation failed',
-        });
       }
+    }
+
+    for (const doc of docs) {
+      const r = resultsByDocId.get(doc.id);
+      if (r) results.push(r);
     }
 
     await recordDriveActivityLogsBatch(pendingLogs);

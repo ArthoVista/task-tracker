@@ -59,12 +59,14 @@ async function loadBulkTargets(
   ]);
 
   const nonAdminUsers = users.filter((u) => !u.role.isAdmin);
+  const existingIdByPair = new Map<string, string>();
   const activeGrantMap = new Map<
     string,
     { capabilities: DrivePermissionCapabilities; expiresAt: Date | null }
   >();
 
   for (const grant of existingGrants) {
+    existingIdByPair.set(`${grant.userId}::${grant.folderId}`, grant.id);
     const isActive = !grant.revokedAt && (!grant.expiresAt || grant.expiresAt > now);
     if (!isActive) continue;
     activeGrantMap.set(`${grant.userId}::${grant.folderId}`, {
@@ -85,6 +87,7 @@ async function loadBulkTargets(
     nonAdminUsers,
     folders,
     activeGrantMap,
+    existingIdByPair,
   };
 }
 
@@ -149,11 +152,8 @@ export async function bulkUpdatePermissionsAction(
     }
 
     const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
-    const { now, nonAdminUsers, folders, activeGrantMap } = await loadBulkTargets(
-      userIds,
-      folderIds,
-      workspaceId
-    );
+    const { now, nonAdminUsers, folders, activeGrantMap, existingIdByPair } =
+      await loadBulkTargets(userIds, folderIds, workspaceId);
     if (nonAdminUsers.length === 0 || folders.length === 0) {
       return { ok: false, error: 'Select at least one non-admin employee and active folder.' };
     }
@@ -197,204 +197,257 @@ export async function bulkUpdatePermissionsAction(
 
     let succeededCount = 0;
     let skippedCount = 0;
-    let failedCount = 0;
+    const failedCount = 0;
+
+    const revokeIds: string[] = [];
+    const removeWipeIds: string[] = [];
+    const expiryIds: string[] = [];
+    const createPayloads: Array<{
+      workspaceId: string;
+      clientId: string;
+      folderId: string;
+      userId: string;
+      assignedById: string;
+      canView: boolean;
+      canUpload: boolean;
+      canEdit: boolean;
+      canDownload: boolean;
+      canDelete: boolean;
+      canShare: boolean;
+      inheritChildren: boolean;
+      isOverride: boolean;
+      expiresAt: Date | null;
+      revokedAt: null;
+    }> = [];
+    const updatesByCapMask = new Map<
+      string,
+      {
+        ids: string[];
+        capabilities: DrivePermissionCapabilities;
+      }
+    >();
+
+    for (const user of nonAdminUsers) {
+      for (const folder of folders) {
+        const key = `${user.id}::${folder.id}`;
+        const existing = activeGrantMap.get(key) ?? null;
+        const existingRowId = existingIdByPair.get(key) ?? null;
+
+        const { next, skipReason } = computeNextCapabilitiesForMode({
+          mode,
+          current: existing?.capabilities ?? null,
+          requested: capabilities,
+        });
+
+        if (skipReason) {
+          skippedCount += 1;
+          results.push({
+            userId: user.id,
+            userName: user.name,
+            folderId: folder.id,
+            folderPath: folder.path,
+            status: 'SKIPPED',
+            message: skipReason,
+          });
+          continue;
+        }
+
+        if (mode === 'REVOKE') {
+          if (existingRowId) revokeIds.push(existingRowId);
+          succeededCount += 1;
+          results.push({
+            userId: user.id,
+            userName: user.name,
+            folderId: folder.id,
+            folderPath: folder.path,
+            status: 'REVOKED',
+            message: 'Revoked active folder access',
+          });
+          pendingLogs.push({
+            clientId: folder.clientId,
+            folderId: folder.id,
+            userId: user.id,
+            userName: user.name,
+            folderPath: folder.path,
+            action: 'BULK_PERMISSION_REVOKED',
+          });
+          continue;
+        }
+
+        if (mode === 'SET_EXPIRY') {
+          if (existingRowId) expiryIds.push(existingRowId);
+          succeededCount += 1;
+          results.push({
+            userId: user.id,
+            userName: user.name,
+            folderId: folder.id,
+            folderPath: folder.path,
+            status: 'UPDATED',
+            message: expiryDate
+              ? `Updated expiry to ${expiryDate.toISOString().slice(0, 10)}`
+              : 'Cleared expiration limit',
+          });
+          pendingLogs.push({
+            clientId: folder.clientId,
+            folderId: folder.id,
+            userId: user.id,
+            userName: user.name,
+            folderPath: folder.path,
+            action: 'BULK_PERMISSION_UPDATED',
+          });
+          continue;
+        }
+
+        if (!next) {
+          skippedCount += 1;
+          results.push({
+            userId: user.id,
+            userName: user.name,
+            folderId: folder.id,
+            folderPath: folder.path,
+            status: 'SKIPPED',
+            message: 'No resulting capabilities',
+          });
+          continue;
+        }
+
+        const anyLeft =
+          next.canView ||
+          next.canUpload ||
+          next.canEdit ||
+          next.canDownload ||
+          next.canDelete ||
+          next.canShare;
+
+        if (!anyLeft) {
+          if (existingRowId) removeWipeIds.push(existingRowId);
+          succeededCount += 1;
+          results.push({
+            userId: user.id,
+            userName: user.name,
+            folderId: folder.id,
+            folderPath: folder.path,
+            status: 'REVOKED',
+            message: 'All capabilities removed; grant revoked',
+          });
+          pendingLogs.push({
+            clientId: folder.clientId,
+            folderId: folder.id,
+            userId: user.id,
+            userName: user.name,
+            folderPath: folder.path,
+            action: 'BULK_PERMISSION_REVOKED',
+          });
+          continue;
+        }
+
+        if (existingRowId) {
+          const maskKey = [
+            next.canView,
+            next.canUpload,
+            next.canEdit,
+            next.canDownload,
+            next.canDelete,
+            next.canShare,
+          ]
+            .map((v) => (v ? '1' : '0'))
+            .join('');
+          const group = updatesByCapMask.get(maskKey) ?? {
+            ids: [],
+            capabilities: next,
+          };
+          group.ids.push(existingRowId);
+          updatesByCapMask.set(maskKey, group);
+        } else {
+          createPayloads.push({
+            workspaceId,
+            clientId: folder.clientId,
+            folderId: folder.id,
+            userId: user.id,
+            assignedById: admin.id,
+            canView: next.canView,
+            canUpload: next.canUpload,
+            canEdit: next.canEdit,
+            canDownload: next.canDownload,
+            canDelete: next.canDelete,
+            canShare: next.canShare,
+            inheritChildren,
+            isOverride,
+            expiresAt: mode === 'SET' ? expiryDate : null,
+            revokedAt: null,
+          });
+        }
+
+        succeededCount += 1;
+        results.push({
+          userId: user.id,
+          userName: user.name,
+          folderId: folder.id,
+          folderPath: folder.path,
+          status: 'UPDATED',
+          message: `Applied ${mode.toLowerCase()} permission update`,
+        });
+        pendingLogs.push({
+          clientId: folder.clientId,
+          folderId: folder.id,
+          userId: user.id,
+          userName: user.name,
+          folderPath: folder.path,
+          action: 'BULK_PERMISSION_UPDATED',
+        });
+      }
+    }
 
     await prisma.$transaction(async (tx) => {
-      for (const user of nonAdminUsers) {
-        for (const folder of folders) {
-          const key = `${user.id}::${folder.id}`;
-          const existing = activeGrantMap.get(key) ?? null;
-
-          const { next, skipReason } = computeNextCapabilitiesForMode({
-            mode,
-            current: existing?.capabilities ?? null,
-            requested: capabilities,
-          });
-
-          if (skipReason) {
-            skippedCount += 1;
-            results.push({
-              userId: user.id,
-              userName: user.name,
-              folderId: folder.id,
-              folderPath: folder.path,
-              status: 'SKIPPED',
-              message: skipReason,
-            });
-            continue;
-          }
-
-          try {
-            if (mode === 'REVOKE') {
-              await tx.driveFolderPermission.update({
-                where: { folderId_userId: { folderId: folder.id, userId: user.id } },
-                data: { revokedAt: now },
-              });
-              succeededCount += 1;
-              results.push({
-                userId: user.id,
-                userName: user.name,
-                folderId: folder.id,
-                folderPath: folder.path,
-                status: 'REVOKED',
-                message: 'Revoked active folder access',
-              });
-              pendingLogs.push({
-                clientId: folder.clientId,
-                folderId: folder.id,
-                userId: user.id,
-                userName: user.name,
-                folderPath: folder.path,
-                action: 'BULK_PERMISSION_REVOKED',
-              });
-              continue;
-            }
-
-            if (mode === 'SET_EXPIRY') {
-              await tx.driveFolderPermission.update({
-                where: { folderId_userId: { folderId: folder.id, userId: user.id } },
-                data: { expiresAt: expiryDate, assignedById: admin.id },
-              });
-              succeededCount += 1;
-              results.push({
-                userId: user.id,
-                userName: user.name,
-                folderId: folder.id,
-                folderPath: folder.path,
-                status: 'UPDATED',
-                message: expiryDate
-                  ? `Updated expiry to ${expiryDate.toISOString().slice(0, 10)}`
-                  : 'Cleared expiration limit',
-              });
-              pendingLogs.push({
-                clientId: folder.clientId,
-                folderId: folder.id,
-                userId: user.id,
-                userName: user.name,
-                folderPath: folder.path,
-                action: 'BULK_PERMISSION_UPDATED',
-              });
-              continue;
-            }
-
-            if (!next) {
-              skippedCount += 1;
-              results.push({
-                userId: user.id,
-                userName: user.name,
-                folderId: folder.id,
-                folderPath: folder.path,
-                status: 'SKIPPED',
-                message: 'No resulting capabilities',
-              });
-              continue;
-            }
-
-            // If REMOVE wiped every capability including canView, revoke the grant cleanly
-            const anyLeft =
-              next.canView ||
-              next.canUpload ||
-              next.canEdit ||
-              next.canDownload ||
-              next.canDelete ||
-              next.canShare;
-
-            if (!anyLeft) {
-              await tx.driveFolderPermission.update({
-                where: { folderId_userId: { folderId: folder.id, userId: user.id } },
-                data: {
-                  canView: false,
-                  canUpload: false,
-                  canEdit: false,
-                  canDownload: false,
-                  canDelete: false,
-                  canShare: false,
-                  revokedAt: now,
-                },
-              });
-              succeededCount += 1;
-              results.push({
-                userId: user.id,
-                userName: user.name,
-                folderId: folder.id,
-                folderPath: folder.path,
-                status: 'REVOKED',
-                message: 'All capabilities removed; grant revoked',
-              });
-              pendingLogs.push({
-                clientId: folder.clientId,
-                folderId: folder.id,
-                userId: user.id,
-                userName: user.name,
-                folderPath: folder.path,
-                action: 'BULK_PERMISSION_REVOKED',
-              });
-              continue;
-            }
-
-            await tx.driveFolderPermission.upsert({
-              where: { folderId_userId: { folderId: folder.id, userId: user.id } },
-              create: {
-                workspaceId: WORKSPACE_ID,
-                clientId: folder.clientId,
-                folderId: folder.id,
-                userId: user.id,
-                assignedById: admin.id,
-                canView: next.canView,
-                canUpload: next.canUpload,
-                canEdit: next.canEdit,
-                canDownload: next.canDownload,
-                canDelete: next.canDelete,
-                canShare: next.canShare,
-                inheritChildren,
-                isOverride,
-                expiresAt: mode === 'SET' ? expiryDate : null,
-                revokedAt: null,
-              },
-              update: {
-                assignedById: admin.id,
-                canView: next.canView,
-                canUpload: next.canUpload,
-                canEdit: next.canEdit,
-                canDownload: next.canDownload,
-                canDelete: next.canDelete,
-                canShare: next.canShare,
-                ...(mode === 'SET'
-                  ? { inheritChildren, isOverride, expiresAt: expiryDate }
-                  : {}),
-                revokedAt: null,
-              },
-            });
-
-            succeededCount += 1;
-            results.push({
-              userId: user.id,
-              userName: user.name,
-              folderId: folder.id,
-              folderPath: folder.path,
-              status: 'UPDATED',
-              message: `Applied ${mode.toLowerCase()} permission update`,
-            });
-            pendingLogs.push({
-              clientId: folder.clientId,
-              folderId: folder.id,
-              userId: user.id,
-              userName: user.name,
-              folderPath: folder.path,
-              action: 'BULK_PERMISSION_UPDATED',
-            });
-          } catch {
-            failedCount += 1;
-            results.push({
-              userId: user.id,
-              userName: user.name,
-              folderId: folder.id,
-              folderPath: folder.path,
-              status: 'FAILED',
-              message: 'Failed to update assignment record',
-            });
-          }
-        }
+      if (revokeIds.length > 0) {
+        await tx.driveFolderPermission.updateMany({
+          where: { id: { in: revokeIds } },
+          data: { revokedAt: now },
+        });
+      }
+      if (expiryIds.length > 0) {
+        await tx.driveFolderPermission.updateMany({
+          where: { id: { in: expiryIds } },
+          data: { expiresAt: expiryDate, assignedById: admin.id },
+        });
+      }
+      if (removeWipeIds.length > 0) {
+        await tx.driveFolderPermission.updateMany({
+          where: { id: { in: removeWipeIds } },
+          data: {
+            canView: false,
+            canUpload: false,
+            canEdit: false,
+            canDownload: false,
+            canDelete: false,
+            canShare: false,
+            revokedAt: now,
+          },
+        });
+      }
+      for (const group of updatesByCapMask.values()) {
+        await tx.driveFolderPermission.updateMany({
+          where: { id: { in: group.ids } },
+          data: {
+            assignedById: admin.id,
+            canView: group.capabilities.canView,
+            canUpload: group.capabilities.canUpload,
+            canEdit: group.capabilities.canEdit,
+            canDownload: group.capabilities.canDownload,
+            canDelete: group.capabilities.canDelete,
+            canShare: group.capabilities.canShare,
+            ...(mode === 'SET'
+              ? { inheritChildren, isOverride, expiresAt: expiryDate }
+              : {}),
+            revokedAt: null,
+          },
+        });
+      }
+      if (createPayloads.length > 0) {
+        await tx.driveFolderPermission.createMany({
+          data: createPayloads,
+          skipDuplicates: true,
+        });
       }
     });
 

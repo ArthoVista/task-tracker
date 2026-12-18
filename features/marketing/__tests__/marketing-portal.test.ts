@@ -18,7 +18,13 @@ import {
   computeRoasRatio,
   computeRoiPct,
 } from '../lib/formulas';
-import { resolveMarketingAuthorizationForUser } from '../lib/authorization';
+import { NextRequest } from 'next/server';
+import { AuthError, type AuthUser } from '@/lib/rbac';
+import { proxy, config as proxyConfig } from '@/proxy';
+import {
+  resolveMarketingAuthorizationForUser,
+  resolveMarketingContextWithDeps,
+} from '../lib/authorization';
 import {
   createSignedMarketingOAuthState,
   decryptMarketingOAuthToken,
@@ -509,4 +515,80 @@ test('Marketing architecture preserves WorkspaceProvider isolation, zero token e
     const cronSrc = fs.readFileSync(path.join(ROOT, cronPath), 'utf8');
     assert.ok(cronSrc.includes("status: 'PAUSED'"), `${cronPath} must remain PAUSED`);
   }
+});
+
+test('Marketing unauthenticated flow redirects cleanly in proxy and resolves { user: null } without throwing', async () => {
+  assert.ok(proxyConfig.matcher.includes('/marketing'));
+  assert.ok(proxyConfig.matcher.includes('/marketing/:path*'));
+
+  for (const targetPath of ['/marketing', '/marketing/campaigns']) {
+    const req = new NextRequest(`https://example.com${targetPath}`);
+    const res = await proxy(req);
+    assert.equal(res.status, 307);
+    const location = res.headers.get('location') ?? '';
+    const redirectUrl = new URL(location);
+    assert.equal(redirectUrl.pathname, '/login');
+    assert.equal(redirectUrl.searchParams.get('next'), targetPath);
+  }
+
+  // Unauthenticated 401 from requireAuth() must not crash MarketingLayoutGuard
+  const unauthRes = await resolveMarketingContextWithDeps({
+    getAuthUser: async () => {
+      throw new AuthError('Authentication required.', 401);
+    },
+    getWorkspaceName: async () => 'Should Not Run',
+  });
+  assert.deepEqual(unauthRes, { user: null, context: null, deniedReason: null });
+
+  // Unexpected non-401 errors still propagate loudly
+  await assert.rejects(
+    () =>
+      resolveMarketingContextWithDeps({
+        getAuthUser: async () => {
+          throw new Error('DB connection failed');
+        },
+        getWorkspaceName: async () => null,
+      }),
+    /DB connection failed/
+  );
+
+  // Authenticated but unauthorized user gets access-denied payload instead of crash
+  const unauthorizedUser = {
+    id: 'u-no-mkt',
+    workspaceId: 'ws-a',
+    name: 'No Marketing',
+    email: 'emp@arthovista.in',
+    initials: 'NM',
+    avatarColor: '#635BDB',
+    status: 'ACTIVE',
+    deletedAt: null,
+    isAdmin: false,
+    roleName: 'EMPLOYEE',
+    permissions: ['tasks.view'],
+  } as unknown as AuthUser;
+
+  const deniedRes = await resolveMarketingContextWithDeps({
+    getAuthUser: async () => unauthorizedUser,
+    getWorkspaceName: async () => 'ArthoVista',
+  });
+  assert.equal(deniedRes.user?.id, 'u-no-mkt');
+  assert.equal(deniedRes.context, null);
+  assert.ok(deniedRes.deniedReason?.includes('marketing.portal.view'));
+
+  // Authorized user resolves full MarketingPortalContextDTO
+  const authorizedUser = {
+    ...unauthorizedUser,
+    id: 'u-mkt',
+    permissions: ['marketing.portal.view', 'marketing.campaigns.view'],
+  } as unknown as AuthUser;
+  const okRes = await resolveMarketingContextWithDeps({
+    getAuthUser: async () => authorizedUser,
+    getWorkspaceName: async () => 'ArthoVista Growth',
+  });
+  assert.equal(okRes.deniedReason, null);
+  assert.equal(okRes.context?.workspaceName, 'ArthoVista Growth');
+  assert.deepEqual(okRes.context?.grantedPermissions, [
+    'marketing.portal.view',
+    'marketing.campaigns.view',
+  ]);
 });

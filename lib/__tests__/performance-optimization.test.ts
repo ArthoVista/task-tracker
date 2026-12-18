@@ -63,7 +63,7 @@ test('Pure Next.js + PostgreSQL login throttle operates without Redis', async ()
 
 test('Request-scoped React.cache deduplication is wired across workspace loaders and analytics defaults', () => {
   const loaderSrc = fs.readFileSync(
-    path.join(process.cwd(), 'lib/workspace-loader.ts'),
+    path.join(process.cwd(), 'lib/workspace-loader/queries.ts'),
     'utf8'
   );
   assert.ok(loaderSrc.includes("from 'react'"));
@@ -242,11 +242,19 @@ test('Workspace SSR bundle uses slim task list, lazy detail hydration, and Sideb
   const loginClient = read('features/auth/components/LoginClient.tsx');
   assert.equal(loginClient.includes('router.prefetch('), false);
 
-  const loader = read('lib/workspace-loader.ts');
+  const loader =
+    read('lib/workspace-loader.ts') +
+    '\n' +
+    read('lib/workspace-loader/bundle-transform.ts') +
+    '\n' +
+    read('lib/workspace-loader/queries.ts');
   assert.ok(loader.includes('serializeSlimTask'));
   assert.ok(loader.includes('loadWorkspaceCatalogAndMeta'));
 
-  const provider = read('features/providers/components/WorkspaceProvider.tsx');
+  const provider =
+    read('features/providers/components/WorkspaceProvider.tsx') +
+    '\n' +
+    read('features/providers/hooks/useWorkspaceTasks.ts');
   assert.ok(provider.includes('ensureTaskDetailsLoaded'));
   assert.ok(provider.includes('getTaskByIdAction'));
 });
@@ -417,11 +425,11 @@ test('Perf trace propagates traceId/requestId across async ops and route optimiz
 
   const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
   assert.ok(read('app/api/auth/login/route.ts').includes('loginWithCredentialsService'));
-  assert.ok(read('features/providers/components/WorkspaceProvider.tsx').includes("'/api/auth/login'"));
+  assert.ok(read('features/providers/hooks/useWorkspaceAuth.ts').includes("'/api/auth/login'"));
   assert.ok(read('features/auth/services/login.service.ts').includes('findUserWithScopesForLoginByEmail'));
   assert.ok(read('features/auth/services/auth-session.service.ts').includes('ensureSystemCatalogWithUserProbe'));
-  assert.ok(read('lib/workspace-loader.ts').includes('loadWorkspaceCoreEntities'));
-  assert.ok(read('lib/workspace-loader.ts').includes('loadWorkspaceBundleSingleQuery'));
+  assert.ok(read('lib/workspace-loader/queries.ts').includes('loadWorkspaceUserFeeds'));
+  assert.ok(read('lib/workspace-loader/queries.ts').includes('loadWorkspaceBundleSingleQuery'));
   assert.ok(read('features/passwords/actions/vault.actions.ts').includes('ConsolidatedVaultBootstrapRow'));
   assert.ok(read('proxy.ts').includes('x-trace-id'));
 
@@ -509,8 +517,8 @@ test('Dispatcher preflight CTE, slim task updates, no-op delta reference stabili
   const read = (rel: string) => fs.readFileSync(path.join(process.cwd(), rel), 'utf8');
   assert.ok(read('features/tasks/services/task-status.service.ts').includes('updateTaskSlimReturn'));
   assert.ok(read('features/tasks/services/task.service.ts').includes('updateTaskSlimReturn'));
-  assert.ok(read('features/providers/components/WorkspaceProvider.tsx').includes('mergeUpdatedTaskPayload'));
-  assert.ok(read('features/providers/components/WorkspaceProvider.tsx').includes('trackSnapshot: false'));
+  assert.ok(read('features/providers/hooks/useWorkspaceTasks.ts').includes('mergeUpdatedTaskPayload'));
+  assert.ok(read('features/providers/hooks/useWorkspaceNotifications.ts').includes('trackSnapshot: false'));
   assert.ok(read('features/hr/services/hr-dashboard.service.ts').includes('take: 6'));
   assert.ok(read('features/finance/services/reconciliation.service.ts').includes('groupBy'));
   assert.ok(read('features/finance/services/milestone.service.ts').includes('groupBy'));
@@ -519,4 +527,62 @@ test('Dispatcher preflight CTE, slim task updates, no-op delta reference stabili
   assert.ok(read('features/finance/services/finance-report.service.ts').includes('department: { workspaceId: context.workspaceId }'));
   assert.ok(read('features/finance/services/contract.service.ts').includes('department: { workspaceId: context.workspaceId }'));
   assert.ok(read('features/finance/services/payment-schedule.service.ts').includes('department: { workspaceId: context.workspaceId }'));
+});
+
+test('Workspace loader enforces strict multi-workspace isolation on WorkspaceNote SQL and JS assembly', async () => {
+  const { buildFeedsSelectSql } = await import('@/lib/workspace-loader/sql-feeds');
+  const { filterVisibleNotes } = await import('@/lib/workspace-loader/bundle-transform');
+
+  const sql = buildFeedsSelectSql('ws-tenant-a', 'user-a', true);
+  const sqlText = sql.strings.join(' ');
+  assert.ok(sqlText.includes('FROM "WorkspaceNote" wn'));
+  assert.ok(sqlText.includes('WHERE u."workspaceId" ='));
+  assert.ok(sql.values.includes('ws-tenant-a'));
+
+  const notes = [
+    {
+      id: 'n-own-ws',
+      title: 'Workspace A note',
+      content: 'Internal',
+      projectId: null,
+      taskId: null,
+      mentionedUserId: null,
+      authorId: 'other-user-a',
+      authorLoginRole: 'Admin',
+      authorWorkspaceId: 'ws-tenant-a',
+      pinned: false,
+      updatedAt: '2026-12-17T00:00:00.000Z',
+    },
+    {
+      id: 'n-cross-ws',
+      title: 'Workspace B secret note',
+      content: 'Confidential',
+      projectId: null,
+      taskId: 'task-1',
+      mentionedUserId: 'admin-a',
+      authorId: 'user-b',
+      authorLoginRole: 'Admin',
+      authorWorkspaceId: 'ws-tenant-b',
+      pinned: true,
+      updatedAt: '2026-12-17T00:00:00.000Z',
+    },
+  ];
+
+  // Even for an Admin or mentioned user, cross-workspace notes are strictly filtered out
+  const adminVisible = filterVisibleNotes(
+    notes,
+    { id: 'admin-a', workspaceId: 'ws-tenant-a', isAdmin: true },
+    new Set(['task-1'])
+  );
+  assert.deepEqual(
+    adminVisible.map((n) => n.id),
+    ['n-own-ws']
+  );
+
+  const memberVisible = filterVisibleNotes(
+    notes,
+    { id: 'user-a', workspaceId: 'ws-tenant-a', isAdmin: false },
+    new Set(['task-1'])
+  );
+  assert.deepEqual(memberVisible, []);
 });

@@ -24,10 +24,13 @@ test('workspace.actions delegates audit & analytics to feature services and work
     path.join(REPO_ROOT, 'features/providers/actions/workspace.actions.ts'),
     'utf8'
   );
-  const loaderSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'lib/workspace-loader.ts'),
-    'utf8'
-  );
+  const loaderSrc =
+    fs.readFileSync(path.join(REPO_ROOT, 'lib/workspace-loader.ts'), 'utf8') +
+    '\n' +
+    fs.readFileSync(
+      path.join(REPO_ROOT, 'lib/workspace-loader/sql-feeds.ts'),
+      'utf8'
+    );
 
   assert.ok(workspaceActionsSrc.includes('getAuditLogsService'));
   assert.ok(workspaceActionsSrc.includes('getAnalyticsSummaryService'));

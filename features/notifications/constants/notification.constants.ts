@@ -550,14 +550,23 @@ export function formatNotificationUnreadBadge(unreadCount: number): string {
   return String(unreadCount);
 }
 
+function resolveNotificationDate(
+  timestamp: string,
+  createdAt?: string | null
+): Date | null {
+  const candidate = createdAt || timestamp;
+  if (!candidate) return null;
+  const parsed = new Date(candidate);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
 export function formatNotificationRelativeTime(
   timestamp: string,
   createdAt?: string | null,
   nowMs = Date.now()
 ): string {
-  const candidate = createdAt || timestamp;
-  const parsed = new Date(candidate);
-  if (Number.isNaN(parsed.getTime())) {
+  const parsed = resolveNotificationDate(timestamp, createdAt);
+  if (!parsed) {
     return timestamp || 'Just now';
   }
   const diffSeconds = Math.floor((nowMs - parsed.getTime()) / 1000);
@@ -571,5 +580,22 @@ export function formatNotificationRelativeTime(
   return parsed.toLocaleDateString('en-US', {
     month: 'short',
     day: 'numeric',
+  });
+}
+
+export function formatNotificationExactTime(
+  timestamp: string,
+  createdAt?: string | null
+): string {
+  const parsed = resolveNotificationDate(timestamp, createdAt);
+  if (!parsed) {
+    return timestamp || '';
+  }
+  return parsed.toLocaleString('en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true,
   });
 }

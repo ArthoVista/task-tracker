@@ -743,17 +743,26 @@ test('Invalid inputs, malformed cursors, and unauthenticated requests are reject
 });
 
 test('Existing dashboard consumers preserve links, accurate unread count wiring, and PAUSED cron constraints', () => {
-  const loaderSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'lib/workspace-loader.ts'),
-    'utf8'
-  );
+  const loaderSrc =
+    fs.readFileSync(path.join(REPO_ROOT, 'lib/workspace-loader.ts'), 'utf8') +
+    '\n' +
+    fs.readFileSync(
+      path.join(REPO_ROOT, 'lib/workspace-loader/sql-feeds.ts'),
+      'utf8'
+    );
   assert.ok(loaderSrc.includes('notificationUnreadCount'));
   assert.ok(loaderSrc.includes('nu."archivedAt" IS NULL'));
 
-  const providerSrc = fs.readFileSync(
-    path.join(REPO_ROOT, 'features/providers/components/WorkspaceProvider.tsx'),
-    'utf8'
-  );
+  const providerSrc =
+    fs.readFileSync(
+      path.join(REPO_ROOT, 'features/providers/components/WorkspaceProvider.tsx'),
+      'utf8'
+    ) +
+    '\n' +
+    fs.readFileSync(
+      path.join(REPO_ROOT, 'features/providers/hooks/useWorkspaceNotifications.ts'),
+      'utf8'
+    );
   assert.ok(providerSrc.includes('unreadNotificationCount'));
   assert.ok(providerSrc.includes('markNotificationUnreadAction'));
   assert.ok(providerSrc.includes('archiveNotificationAction'));

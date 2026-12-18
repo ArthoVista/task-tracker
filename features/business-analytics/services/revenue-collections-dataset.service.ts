@@ -53,6 +53,105 @@ export async function checkUserFinancePortalAccess(
 }
 
 /**
+ * Computes exact per-client unpaid balance (paise) using DB-aggregated
+ * installment receipts/refunds without loading full payment tables into memory.
+ */
+export function computeClientOutstandingFromGrouped(params: {
+  installments: Array<{
+    id: string;
+    clientId: string;
+    amountPaise: number;
+  }>;
+  verifiedManualByInst: Map<string, number>;
+  capturedGatewayByInst: Map<string, number>;
+  processedRefundsByInst: Map<string, number>;
+}): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const inst of params.installments) {
+    const netPaid = Math.max(
+      0,
+      (params.verifiedManualByInst.get(inst.id) ?? 0) +
+        (params.capturedGatewayByInst.get(inst.id) ?? 0) -
+        (params.processedRefundsByInst.get(inst.id) ?? 0)
+    );
+    const remaining = Math.max(0, inst.amountPaise - netPaid);
+    if (remaining > 0 || !(inst.clientId in result)) {
+      result[inst.clientId] = (result[inst.clientId] ?? 0) + remaining;
+    }
+  }
+  return result;
+}
+
+export async function loadClientOutstandingPaiseByClient(
+  workspaceId: string
+): Promise<Record<string, number>> {
+  const activeScheduleFilter = { status: { notIn: ['DRAFT', 'CANCELLED'] as string[] } };
+  const [installments, manualSums, gatewaySums, refundSums] = await Promise.all([
+    prisma.paymentInstallment.findMany({
+      where: {
+        workspaceId,
+        status: { not: 'CANCELLED' },
+        paymentSchedule: activeScheduleFilter,
+      },
+      select: { id: true, clientId: true, amount: true },
+    }),
+    prisma.manualPaymentRecord.groupBy({
+      by: ['paymentInstallmentId'],
+      where: {
+        workspaceId,
+        verificationStatus: 'VERIFIED',
+        paymentSchedule: activeScheduleFilter,
+      },
+      _sum: { amount: true },
+    }),
+    prisma.paymentTransaction.groupBy({
+      by: ['paymentInstallmentId'],
+      where: {
+        workspaceId,
+        gatewayStatus: 'CAPTURED',
+        paymentSchedule: activeScheduleFilter,
+      },
+      _sum: { amount: true },
+    }),
+    prisma.paymentRefund.groupBy({
+      by: ['paymentInstallmentId'],
+      where: {
+        workspaceId,
+        status: 'PROCESSED',
+        paymentSchedule: activeScheduleFilter,
+      },
+      _sum: { amount: true },
+    }),
+  ]);
+
+  return computeClientOutstandingFromGrouped({
+    installments: installments.map((i) => ({
+      id: i.id,
+      clientId: i.clientId,
+      amountPaise: decimalToPaiseSafe(i.amount),
+    })),
+    verifiedManualByInst: new Map(
+      manualSums.map((r) => [
+        r.paymentInstallmentId,
+        decimalToPaiseSafe(r._sum.amount),
+      ])
+    ),
+    capturedGatewayByInst: new Map(
+      gatewaySums.map((r) => [
+        r.paymentInstallmentId,
+        decimalToPaiseSafe(r._sum.amount),
+      ])
+    ),
+    processedRefundsByInst: new Map(
+      refundSums.map((r) => [
+        r.paymentInstallmentId,
+        decimalToPaiseSafe(r._sum.amount),
+      ])
+    ),
+  });
+}
+
+/**
  * Loads normalized, workspace-isolated Finance records for Phase 3 analytics.
  * Strictly excludes gateway API secrets, raw PaymentWebhookEvent payloads, and tokens.
  */
@@ -63,7 +162,7 @@ export async function loadPhase3FinanceDataset(
   const [schedules, installments, manualPayments, gatewayTxs, refunds] =
     await Promise.all([
       prisma.paymentSchedule.findMany({
-        where: { workspaceId },
+        where: { workspaceId, status: { notIn: ['DRAFT', 'CANCELLED'] } },
         select: {
           id: true,
           scheduleReference: true,
@@ -80,7 +179,11 @@ export async function loadPhase3FinanceDataset(
         orderBy: { createdAt: 'desc' },
       }),
       prisma.paymentInstallment.findMany({
-        where: { workspaceId },
+        where: {
+          workspaceId,
+          status: { not: 'CANCELLED' },
+          paymentSchedule: { status: { notIn: ['DRAFT', 'CANCELLED'] } },
+        },
         select: {
           id: true,
           installmentReference: true,

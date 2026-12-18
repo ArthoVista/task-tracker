@@ -19,7 +19,10 @@ import {
   storeBiometricSnapshotPrivate,
 } from '../utils/biometricStorage';
 import { assertBiometricConsentAccepted } from '../services/biometric/biometric.service';
-import { calculateEmployeeEffectiveWorkingDays } from '../services/reports/reports.service';
+import {
+  buildMonthlyAttendanceExport,
+  calculateEmployeeEffectiveWorkingDays,
+} from '../services/reports/reports.service';
 import {
   normalizeDescriptor,
 } from '../utils/faceMatcher';
@@ -36,6 +39,9 @@ import {
   computeCheckoutMetrics,
   countWorkingDaysInMonth,
   evaluateCheckInLateness,
+  formatMinutesOfDay12h,
+  formatTime12hInTimezone,
+  getMinutesOfDayInTimezone,
   parseIstDateTime,
 } from '../utils/dateTime';
 
@@ -417,7 +423,7 @@ test('First-time face self-registration schema & 100m ArthoVista HQ geofence def
   );
 });
 
-test('10:00-18:15 shift, 10m grace (10:10 AM), and post-10:10 late check-in => HALF_DAY rule hold', () => {
+test('10:00-18:15 shift, 10m grace (10:10 AM), late check-in => HALF_DAY cleared to LATE when 8h target is completed', () => {
   assert.equal(HRMS_DEFAULT_POLICY.shiftStartTime, '10:00');
   assert.equal(HRMS_DEFAULT_POLICY.shiftEndTime, '18:15');
   assert.equal(HRMS_DEFAULT_POLICY.lateGraceMinutes, 10);
@@ -446,7 +452,7 @@ test('10:00-18:15 shift, 10m grace (10:10 AM), and post-10:10 late check-in => H
   assert.equal(onTimeOut.status, 'PRESENT');
   assert.equal(onTimeOut.overtimeHours, 0.08);
 
-  // 10:11 AM (after 10m grace) -> late -> HALF_DAY even if full 8+ hours worked until 18:15
+  // 10:11 AM (after 10m grace) -> late; completing >= 8h target clears HALF_DAY to LATE
   const afterGrace = evaluateCheckInLateness({
     checkInTime: parseIstDateTime('2026-12-17', '10:11'),
     dateKey: '2026-12-17',
@@ -457,15 +463,26 @@ test('10:00-18:15 shift, 10m grace (10:10 AM), and post-10:10 late check-in => H
   assert.equal(afterGrace.isLate, true);
   assert.equal(afterGrace.lateByMinutes, 1);
 
-  const lateCheckout = computeCheckoutMetrics({
+  const lateFullTargetCheckout = computeCheckoutMetrics({
     checkInTime: parseIstDateTime('2026-12-17', '10:11'),
-    checkOutTime: parseIstDateTime('2026-12-17', '18:15'),
+    checkOutTime: parseIstDateTime('2026-12-17', '18:15'), // 8.07h >= 8h
     wasLate: afterGrace.isLate,
     requiredDailyHours: HRMS_DEFAULT_POLICY.requiredDailyHours,
     halfDayHoursThreshold: HRMS_DEFAULT_POLICY.halfDayHoursThreshold,
     lateAsHalfDay: true,
   });
-  assert.equal(lateCheckout.status, 'HALF_DAY');
+  assert.equal(lateFullTargetCheckout.status, 'LATE');
+
+  // 10:30 AM check-in + 18:15 check-out (7.75h < 8h target) -> stays HALF_DAY
+  const lateIncompleteCheckout = computeCheckoutMetrics({
+    checkInTime: parseIstDateTime('2026-12-17', '10:30'),
+    checkOutTime: parseIstDateTime('2026-12-17', '18:15'), // 7.75h < 8h
+    wasLate: true,
+    requiredDailyHours: HRMS_DEFAULT_POLICY.requiredDailyHours,
+    halfDayHoursThreshold: HRMS_DEFAULT_POLICY.halfDayHoursThreshold,
+    lateAsHalfDay: true,
+  });
+  assert.equal(lateIncompleteCheckout.status, 'HALF_DAY');
 
   // 10:11 AM check-in + < 4h worked -> ABSENT
   const lateShortCheckout = computeCheckoutMetrics({
@@ -527,4 +544,77 @@ test('HRMS go-live working-days baseline starts 2026-12-17 (0 on Dec 16, 1 on De
     referenceDate: new Date('2026-12-18T06:00:00Z'),
   });
   assert.equal(dec18Mtd, 2);
+});
+
+test('Monthly attendance reports format check-in/check-out times and include them in exports', () => {
+  const checkIn = parseIstDateTime('2026-12-17', '09:42');
+  const checkOut = parseIstDateTime('2026-12-17', '18:15');
+
+  assert.equal(formatTime12hInTimezone(checkIn, 'Asia/Kolkata'), '09:42 AM');
+  assert.equal(formatTime12hInTimezone(checkOut, 'Asia/Kolkata'), '06:15 PM');
+  assert.equal(getMinutesOfDayInTimezone(checkIn, 'Asia/Kolkata'), 9 * 60 + 42);
+  assert.equal(formatMinutesOfDay12h((9 * 60 + 42 + 9 * 60 + 50) / 2), '09:46 AM');
+
+  const csvResult = buildMonthlyAttendanceExport(
+    {
+      monthKey: '2026-12',
+      timezone: 'Asia/Kolkata',
+      startDateKey: '2026-12-01',
+      endDateKey: '2026-12-31',
+      workingDaysInMonth: 1,
+      holidaysInMonth: [],
+      attendanceRows: [
+        {
+          userId: 'u1',
+          employeeName: 'Lalit Chaudhary',
+          employeeCode: 'AV-EMP-0010',
+          departmentName: 'IT',
+          workingDaysCount: 1,
+          presentDays: 1,
+          lateDays: 0,
+          halfDays: 0,
+          absentDays: 0,
+          onLeaveDays: 0,
+          totalWorkHours: 8.55,
+          totalOvertimeHours: 0,
+          attendancePercentage: 100,
+          shortAttendanceFlag: false,
+          latestCheckInTime: checkIn.toISOString(),
+          latestCheckOutTime: checkOut.toISOString(),
+          latestPunchDateKey: '2026-12-17',
+          latestPunchStatus: 'PRESENT',
+          latestIsLate: false,
+          latestLateByMinutes: 0,
+          avgCheckInTime: '09:42 AM',
+          avgCheckOutTime: '06:15 PM',
+          dailyLogs: [
+            {
+              dateKey: '2026-12-17',
+              checkInTime: checkIn.toISOString(),
+              checkOutTime: checkOut.toISOString(),
+              status: 'PRESENT',
+              workHours: 8.55,
+              overtimeHours: 0,
+              isLate: false,
+              lateByMinutes: 0,
+              checkInMethod: 'BIOMETRIC',
+            },
+          ],
+        },
+      ],
+      leaveRows: [],
+      totalEmployees: 1,
+      page: 1,
+      pageSize: 20,
+      totalPages: 1,
+      shortAttendanceCount: 0,
+      averageAttendanceRate: 100,
+      totalWorkHoursAll: 8.55,
+      totalOvertimeHoursAll: 0,
+    },
+    'csv'
+  );
+
+  assert.match(csvResult.content, /Latest Check-In,Latest Check-Out,Avg Check-In,Avg Check-Out/);
+  assert.match(csvResult.content, /2026-12-17,09:42 AM,06:15 PM,09:42 AM,06:15 PM/);
 });

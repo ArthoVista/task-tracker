@@ -27,14 +27,12 @@ import {
 } from './collection.service';
 import {
   dispatchReminderJobWithLock,
-  generateNextReminderJobRefTx,
   isWithinQuietHours,
   serializeReminderJob,
 } from './reminder-dispatch.service';
 import { inspectEmailConfig, type EmailTransport } from './email.service';
 import { inspectWhatsAppConfig, type WhatsAppTransport } from './whatsapp.service';
 import { inspectRazorpayConfig, type RazorpayGatewayClient } from './razorpay.service';
-import { recordCollectionActivityTx } from './collection-activity.service';
 
 export const RECOMMENDED_DEFAULT_REMINDER_RULES: Array<
   Omit<ReminderRuleInput, 'workspaceId' | 'ruleId'>
@@ -235,18 +233,43 @@ export async function listRemindersData(
     );
   }
 
-  const [settings, ruleRows, jobRows] = await Promise.all([
+  const q = query.search.trim();
+  const jobWhere: Prisma.FinanceReminderJobWhereInput = {
+    workspaceId: context.workspaceId,
+    ...(query.status !== 'ALL' ? { status: query.status } : {}),
+    ...(query.channel !== 'ALL' ? { channel: query.channel } : {}),
+    ...(q
+      ? {
+          OR: [
+            { jobReference: { contains: q, mode: 'insensitive' } },
+            { client: { name: { contains: q, mode: 'insensitive' } } },
+            {
+              paymentInstallment: {
+                installmentReference: { contains: q, mode: 'insensitive' },
+              },
+            },
+            {
+              paymentSchedule: {
+                scheduleReference: { contains: q, mode: 'insensitive' },
+              },
+            },
+            { rule: { name: { contains: q, mode: 'insensitive' } } },
+          ],
+        }
+      : {}),
+  };
+
+  const skip = (query.page - 1) * query.pageSize;
+
+  const [settings, ruleRows, totalJobsCount, jobRows] = await Promise.all([
     getOrInitializeReminderSettings(context.workspaceId),
     prisma.financeReminderRule.findMany({
       where: { workspaceId: context.workspaceId },
       orderBy: [{ priorityOrder: 'asc' }, { createdAt: 'asc' }],
     }),
+    prisma.financeReminderJob.count({ where: jobWhere }),
     prisma.financeReminderJob.findMany({
-      where: {
-        workspaceId: context.workspaceId,
-        ...(query.status !== 'ALL' ? { status: query.status } : {}),
-        ...(query.channel !== 'ALL' ? { channel: query.channel } : {}),
-      },
+      where: jobWhere,
       include: {
         client: { select: { name: true } },
         paymentSchedule: { select: { scheduleReference: true } },
@@ -269,25 +292,10 @@ export async function listRemindersData(
         },
       },
       orderBy: { createdAt: 'desc' },
-      take: 400,
+      skip,
+      take: query.pageSize,
     }),
   ]);
-
-  let jobs = jobRows.map(serializeReminderJob);
-  const q = query.search.trim().toLowerCase();
-  if (q) {
-    jobs = jobs.filter(
-      (j) =>
-        j.jobReference.toLowerCase().includes(q) ||
-        j.clientName.toLowerCase().includes(q) ||
-        j.installmentReference.toLowerCase().includes(q) ||
-        j.scheduleReference.toLowerCase().includes(q) ||
-        (j.ruleName ?? '').toLowerCase().includes(q)
-    );
-  }
-
-  const totalJobsCount = jobs.length;
-  const start = (query.page - 1) * query.pageSize;
 
   return {
     context,
@@ -297,7 +305,7 @@ export async function listRemindersData(
     razorpayStatus: inspectRazorpayConfig(),
     settings,
     rules: ruleRows.map(serializeReminderRule),
-    jobs: jobs.slice(start, start + query.pageSize),
+    jobs: jobRows.map(serializeReminderJob),
     totalJobsCount,
     page: query.page,
     pageSize: query.pageSize,
@@ -452,28 +460,25 @@ export async function initializeRecommendedReminderRules(
     return { createdCount: 0 };
   }
 
-  let createdCount = 0;
-  for (const preset of RECOMMENDED_DEFAULT_REMINDER_RULES) {
-    await prisma.financeReminderRule.create({
-      data: {
-        workspaceId: context.workspaceId,
-        name: preset.name,
-        triggerType: preset.triggerType,
-        dayOffset: preset.dayOffset,
-        repeatIntervalDays: preset.repeatIntervalDays ?? null,
-        maxOccurrences: preset.maxOccurrences,
-        channelsJson: JSON.stringify(preset.channels),
-        isEnabled: preset.isEnabled,
-        whatsappTemplateName: preset.whatsappTemplateName,
-        whatsappTemplateLanguage: preset.whatsappTemplateLanguage,
-        whatsappTemplateApproved: preset.whatsappTemplateApproved,
-        emailSubjectTemplate: preset.emailSubjectTemplate,
-        priorityOrder: preset.priorityOrder,
-        createdById: actor.id,
-      },
-    });
-    createdCount += 1;
-  }
+  const created = await prisma.financeReminderRule.createMany({
+    data: RECOMMENDED_DEFAULT_REMINDER_RULES.map((preset) => ({
+      workspaceId: context.workspaceId,
+      name: preset.name,
+      triggerType: preset.triggerType,
+      dayOffset: preset.dayOffset,
+      repeatIntervalDays: preset.repeatIntervalDays ?? null,
+      maxOccurrences: preset.maxOccurrences,
+      channelsJson: JSON.stringify(preset.channels),
+      isEnabled: preset.isEnabled,
+      whatsappTemplateName: preset.whatsappTemplateName,
+      whatsappTemplateLanguage: preset.whatsappTemplateLanguage,
+      whatsappTemplateApproved: preset.whatsappTemplateApproved,
+      emailSubjectTemplate: preset.emailSubjectTemplate,
+      priorityOrder: preset.priorityOrder,
+      createdById: actor.id,
+    })),
+  });
+  const createdCount = created.count;
 
   await recordAuditLog({
     actor,
@@ -485,6 +490,118 @@ export async function initializeRecommendedReminderRules(
   });
 
   return { createdCount };
+}
+
+const REMINDER_DISPATCH_CONCURRENCY = 5;
+
+export interface PlannedReminderJobCandidate {
+  clientId: string;
+  paymentScheduleId: string;
+  paymentInstallmentId: string;
+  ruleId: string;
+  ruleName: string;
+  occurrenceKey: string;
+  channel: CollectionChannelType;
+  outstandingSnapshotPaise: number;
+  currency: string;
+}
+
+export function planScheduledReminderCandidates(params: {
+  rules: Array<{
+    id: string;
+    name: string;
+    triggerType: string;
+    dayOffset: number;
+    repeatIntervalDays: number | null;
+    maxOccurrences: number;
+    channelsJson: string;
+  }>;
+  installments: Array<{
+    id: string;
+    clientId: string;
+    paymentScheduleId: string;
+    amountStr: string;
+    dueDate: string;
+    scheduleStatus: PaymentScheduleStatus;
+    currency: string;
+    optedOut: boolean;
+    communicationRestrictionReason: string | null;
+    manualPaidPaise: number;
+    gatewayPaidPaise: number;
+    refundedPaise: number;
+  }>;
+  todayIso: string;
+}): PlannedReminderJobCandidate[] {
+  const candidates: PlannedReminderJobCandidate[] = [];
+
+  for (const inst of params.installments) {
+    if (
+      inst.optedOut ||
+      inst.communicationRestrictionReason?.trim()
+    ) {
+      continue;
+    }
+
+    const scheduledPaise = parseDecimalToPaise(inst.amountStr);
+    const netPaid = Math.max(
+      0,
+      inst.manualPaidPaise + inst.gatewayPaidPaise - inst.refundedPaise
+    );
+    const calc = deriveInstallmentCalculation({
+      scheduledPaise,
+      verifiedPaidPaise: netPaid,
+      pendingPaise: 0,
+      scheduleStatus: inst.scheduleStatus,
+      dueDate: inst.dueDate,
+      todayDate: params.todayIso,
+    });
+
+    if (calc.remainingPaise <= 0 || calc.effectiveStatus === 'CANCELLED') {
+      continue;
+    }
+
+    for (const rule of params.rules) {
+      const evalResult = computeDueRuleOccurrenceKey({
+        ruleId: rule.id,
+        triggerType: rule.triggerType as ReminderRuleTriggerType,
+        dayOffset: rule.dayOffset,
+        repeatIntervalDays: rule.repeatIntervalDays,
+        maxOccurrences: rule.maxOccurrences,
+        dueDateIso: inst.dueDate,
+        todayIso: params.todayIso,
+      });
+      if (!evalResult.shouldSchedule) continue;
+
+      let channels: CollectionChannelType[] = ['EMAIL'];
+      try {
+        const parsed = JSON.parse(rule.channelsJson);
+        if (Array.isArray(parsed)) {
+          channels = parsed.filter(
+            (c): c is CollectionChannelType =>
+              c === 'EMAIL' || c === 'WHATSAPP'
+          );
+        }
+      } catch {
+        channels = ['EMAIL'];
+      }
+
+      for (const ch of channels) {
+        candidates.push({
+          clientId: inst.clientId,
+          paymentScheduleId: inst.paymentScheduleId,
+          paymentInstallmentId: inst.id,
+          ruleId: rule.id,
+          ruleName: rule.name,
+          occurrenceKey: evalResult.occurrenceKey,
+          channel: ch,
+          outstandingSnapshotPaise: calc.remainingPaise,
+          currency: inst.currency || 'INR',
+        });
+      }
+    }
+  }
+
+  return candidates;
 }
 
 export async function runReminderSchedulerBatch(params: {
@@ -520,7 +637,8 @@ export async function runReminderSchedulerBatch(params: {
       failedCount: 0,
       skippedOrCancelledCount: 0,
       deferredCount: 0,
-      summaryMessage: 'Automated reminder scheduler is currently disabled in Reminder Settings.',
+      summaryMessage:
+        'Automated reminder scheduler is currently disabled in Reminder Settings.',
     };
   }
 
@@ -529,147 +647,217 @@ export async function runReminderSchedulerBatch(params: {
     settings.timezone || params.profile.timezone
   );
 
-  const [rules, installments] = await Promise.all([
-    prisma.financeReminderRule.findMany({
-      where: { workspaceId: params.workspaceId, isEnabled: true },
-      orderBy: [{ priorityOrder: 'asc' }],
-    }),
-    prisma.paymentInstallment.findMany({
-      where: {
-        workspaceId: params.workspaceId,
-        activeDispute: false,
-        paymentSchedule: { status: { in: ['ACTIVE', 'PARTIALLY_PAID'] } },
-      },
-      include: {
-        paymentSchedule: { select: { id: true, status: true, currency: true } },
-        client: {
-          select: {
-            id: true,
-            communicationPref: { select: { optedOut: true, communicationRestrictionReason: true } },
+  const installmentScope = {
+    workspaceId: params.workspaceId,
+    activeDispute: false,
+    paymentSchedule: {
+      status: { in: ['ACTIVE' as const, 'PARTIALLY_PAID' as const] },
+    },
+  };
+
+  const [rules, installments, manualGroups, txGroups, refundGroups] =
+    await Promise.all([
+      prisma.financeReminderRule.findMany({
+        where: { workspaceId: params.workspaceId, isEnabled: true },
+        orderBy: [{ priorityOrder: 'asc' }],
+      }),
+      prisma.paymentInstallment.findMany({
+        where: installmentScope,
+        select: {
+          id: true,
+          clientId: true,
+          paymentScheduleId: true,
+          amount: true,
+          dueDate: true,
+          paymentSchedule: { select: { status: true, currency: true } },
+          client: {
+            select: {
+              communicationPref: {
+                select: {
+                  optedOut: true,
+                  communicationRestrictionReason: true,
+                },
+              },
+            },
           },
         },
-        manualPayments: {
-          where: { verificationStatus: 'VERIFIED' },
-          select: { amount: true },
+      }),
+      prisma.manualPaymentRecord.groupBy({
+        by: ['paymentInstallmentId'],
+        where: {
+          workspaceId: params.workspaceId,
+          verificationStatus: 'VERIFIED',
+          paymentInstallment: installmentScope,
         },
-        transactions: {
-          where: { gatewayStatus: 'CAPTURED' },
-          select: { amount: true },
+        _sum: { amount: true },
+      }),
+      prisma.paymentTransaction.groupBy({
+        by: ['paymentInstallmentId'],
+        where: {
+          workspaceId: params.workspaceId,
+          gatewayStatus: 'CAPTURED',
+          paymentInstallment: installmentScope,
         },
-        refunds: {
-          where: { status: 'PROCESSED' },
-          select: { amount: true },
+        _sum: { amount: true },
+      }),
+      prisma.paymentRefund.groupBy({
+        by: ['paymentInstallmentId'],
+        where: {
+          workspaceId: params.workspaceId,
+          status: 'PROCESSED',
+          paymentInstallment: installmentScope,
         },
-      },
-    }),
-  ]);
+        _sum: { amount: true },
+      }),
+    ]);
+
+  const manualPaidMap = new Map<string, number>(
+    manualGroups.map((g) => [
+      g.paymentInstallmentId,
+      parseDecimalToPaise(g._sum.amount?.toString() ?? '0'),
+    ])
+  );
+  const gatewayPaidMap = new Map<string, number>(
+    txGroups.map((g) => [
+      g.paymentInstallmentId,
+      parseDecimalToPaise(g._sum.amount?.toString() ?? '0'),
+    ])
+  );
+  const refundedMap = new Map<string, number>(
+    refundGroups.map((g) => [
+      g.paymentInstallmentId,
+      parseDecimalToPaise(g._sum.amount?.toString() ?? '0'),
+    ])
+  );
 
   let scheduledJobsCreated = 0;
 
-  if (!params.dryRun && rules.length > 0) {
-    for (const inst of installments) {
-      const pref = inst.client.communicationPref;
-      if (pref?.optedOut || pref?.communicationRestrictionReason?.trim()) {
-        continue;
-      }
-
-      const scheduledPaise = parseDecimalToPaise(inst.amount.toString());
-      const manualPaid = inst.manualPayments.reduce(
-        (s, p) => s + parseDecimalToPaise(p.amount.toString()),
-        0
-      );
-      const gatewayPaid = inst.transactions.reduce(
-        (s, t) => s + parseDecimalToPaise(t.amount.toString()),
-        0
-      );
-      const refunded = inst.refunds.reduce(
-        (s, r) => s + parseDecimalToPaise(r.amount.toString()),
-        0
-      );
-      const netPaid = Math.max(0, manualPaid + gatewayPaid - refunded);
-      const calc = deriveInstallmentCalculation({
-        scheduledPaise,
-        verifiedPaidPaise: netPaid,
-        pendingPaise: 0,
-        scheduleStatus: inst.paymentSchedule.status as PaymentScheduleStatus,
+  if (!params.dryRun && rules.length > 0 && installments.length > 0) {
+    const candidates = planScheduledReminderCandidates({
+      rules,
+      installments: installments.map((inst) => ({
+        id: inst.id,
+        clientId: inst.clientId,
+        paymentScheduleId: inst.paymentScheduleId,
+        amountStr: inst.amount.toString(),
         dueDate: inst.dueDate,
-        todayDate: todayIso,
+        scheduleStatus: inst.paymentSchedule.status as PaymentScheduleStatus,
+        currency: inst.paymentSchedule.currency || 'INR',
+        optedOut: inst.client.communicationPref?.optedOut ?? false,
+        communicationRestrictionReason:
+          inst.client.communicationPref?.communicationRestrictionReason ?? null,
+        manualPaidPaise: manualPaidMap.get(inst.id) ?? 0,
+        gatewayPaidPaise: gatewayPaidMap.get(inst.id) ?? 0,
+        refundedPaise: refundedMap.get(inst.id) ?? 0,
+      })),
+      todayIso,
+    });
+
+    if (candidates.length > 0) {
+      const existingKeys = await prisma.financeReminderJob.findMany({
+        where: {
+          workspaceId: params.workspaceId,
+          paymentInstallmentId: {
+            in: Array.from(
+              new Set(candidates.map((c) => c.paymentInstallmentId))
+            ),
+          },
+          occurrenceKey: {
+            in: Array.from(new Set(candidates.map((c) => c.occurrenceKey))),
+          },
+        },
+        select: {
+          paymentInstallmentId: true,
+          occurrenceKey: true,
+          channel: true,
+        },
+      });
+      const existingSet = new Set(
+        existingKeys.map(
+          (k) => `${k.paymentInstallmentId}:${k.occurrenceKey}:${k.channel}`
+        )
+      );
+
+      const newCandidates = candidates.filter((c) => {
+        const key = `${c.paymentInstallmentId}:${c.occurrenceKey}:${c.channel}`;
+        if (existingSet.has(key)) return false;
+        existingSet.add(key);
+        return true;
       });
 
-      if (calc.remainingPaise <= 0 || calc.effectiveStatus === 'CANCELLED') {
-        continue;
-      }
+      if (newCandidates.length > 0) {
+        const ruleNameById = new Map(rules.map((r) => [r.id, r.name]));
+        const year = new Date().getUTCFullYear();
+        const prefix = `REM-${year}-`;
 
-      for (const rule of rules) {
-        const evalResult = computeDueRuleOccurrenceKey({
-          ruleId: rule.id,
-          triggerType: rule.triggerType as ReminderRuleTriggerType,
-          dayOffset: rule.dayOffset,
-          repeatIntervalDays: rule.repeatIntervalDays,
-          maxOccurrences: rule.maxOccurrences,
-          dueDateIso: inst.dueDate,
-          todayIso,
-        });
-        if (!evalResult.shouldSchedule) continue;
-
-        let channels: CollectionChannelType[] = ['EMAIL'];
-        try {
-          const parsed = JSON.parse(rule.channelsJson);
-          if (Array.isArray(parsed)) {
-            channels = parsed.filter(
-              (c): c is CollectionChannelType => c === 'EMAIL' || c === 'WHATSAPP'
+        scheduledJobsCreated = await prisma.$transaction(async (tx) => {
+          const latest = await tx.financeReminderJob.findFirst({
+            where: { jobReference: { startsWith: prefix } },
+            orderBy: { jobReference: 'desc' },
+            select: { jobReference: true },
+          });
+          let nextNum = 1;
+          if (latest?.jobReference) {
+            const parsed = Number.parseInt(
+              latest.jobReference.slice(prefix.length),
+              10
             );
+            if (Number.isFinite(parsed) && parsed >= 1) nextNum = parsed + 1;
           }
-        } catch {
-          channels = ['EMAIL'];
-        }
 
-        for (const ch of channels) {
-          try {
-            const jobRef = await generateNextReminderJobRefTx(params.workspaceId);
-            const createdJob = await prisma.financeReminderJob.create({
-              data: {
+          const createdJobs = await tx.financeReminderJob.createManyAndReturn({
+            data: newCandidates.map((c, idx) => ({
+              workspaceId: params.workspaceId,
+              jobReference: `${prefix}${String(nextNum + idx).padStart(5, '0')}`,
+              clientId: c.clientId,
+              paymentScheduleId: c.paymentScheduleId,
+              paymentInstallmentId: c.paymentInstallmentId,
+              ruleId: c.ruleId,
+              triggerKind: 'SCHEDULED' as const,
+              occurrenceKey: c.occurrenceKey,
+              channel: c.channel,
+              status: 'SCHEDULED' as const,
+              scheduledFor: now,
+              maxAttempts: settings.maxAttemptsPerJob,
+              outstandingSnapshotPaise: c.outstandingSnapshotPaise,
+              currency: c.currency,
+            })),
+            skipDuplicates: true,
+            select: {
+              id: true,
+              clientId: true,
+              paymentScheduleId: true,
+              paymentInstallmentId: true,
+              channel: true,
+              ruleId: true,
+            },
+          });
+
+          if (createdJobs.length > 0) {
+            await tx.financeCollectionActivity.createMany({
+              data: createdJobs.map((job) => ({
                 workspaceId: params.workspaceId,
-                jobReference: jobRef,
-                clientId: inst.clientId,
-                paymentScheduleId: inst.paymentScheduleId,
-                paymentInstallmentId: inst.id,
-                ruleId: rule.id,
-                triggerKind: 'SCHEDULED',
-                occurrenceKey: evalResult.occurrenceKey,
-                channel: ch,
-                status: 'SCHEDULED',
-                scheduledFor: now,
-                maxAttempts: settings.maxAttemptsPerJob,
-                outstandingSnapshotPaise: calc.remainingPaise,
-                currency: inst.paymentSchedule.currency || 'INR',
-              },
-            });
-            await prisma.$transaction((tx) =>
-              recordCollectionActivityTx(tx, {
-                workspaceId: params.workspaceId,
-                clientId: inst.clientId,
-                paymentScheduleId: inst.paymentScheduleId,
-                paymentInstallmentId: inst.id,
-                reminderJobId: createdJob.id,
+                clientId: job.clientId,
+                paymentScheduleId: job.paymentScheduleId,
+                paymentInstallmentId: job.paymentInstallmentId,
+                reminderJobId: job.id,
                 activityType: 'REMINDER_SCHEDULED',
-                channel: ch,
-                summary: `Scheduled ${ch} reminder under rule "${rule.name}"`,
-                actorName: params.actor.name,
-              })
-            );
-            scheduledJobsCreated += 1;
-          } catch (err) {
-            // Unique constraint (workspaceId, paymentInstallmentId, occurrenceKey, channel) prevents duplicates
-            if (
-              err instanceof Prisma.PrismaClientKnownRequestError &&
-              err.code === 'P2002'
-            ) {
-              continue;
-            }
-            throw err;
+                channel: job.channel,
+                summary: `Scheduled ${job.channel} reminder under rule "${ruleNameById.get(job.ruleId ?? '') ?? 'Rule'}"`.slice(
+                  0,
+                  300
+                ),
+                notes: '',
+                metadataJson: '{}',
+                assignedEmployeeId: null,
+                actorId: null,
+                actorName: params.actor.name.slice(0, 120),
+              })),
+            });
           }
-        }
+
+          return createdJobs.length;
+        });
       }
     }
   }
@@ -710,34 +898,44 @@ export async function runReminderSchedulerBatch(params: {
         settings.quietHoursEnd
       );
 
-    for (const jobItem of dueJobs) {
-      if (quietActive) {
-        deferredCount += 1;
-        continue;
-      }
+    if (quietActive) {
+      deferredCount += dueJobs.length;
+    } else {
+      for (
+        let i = 0;
+        i < dueJobs.length;
+        i += REMINDER_DISPATCH_CONCURRENCY
+      ) {
+        const chunk = dueJobs.slice(i, i + REMINDER_DISPATCH_CONCURRENCY);
+        const results = await Promise.all(
+          chunk.map((jobItem) =>
+            dispatchReminderJobWithLock({
+              jobId: jobItem.id,
+              workspaceId: params.workspaceId,
+              actor: params.actor,
+              contextForLinkCreation: params.contextForLinkCreation,
+              profile: params.profile,
+              bypassQuietHours: false,
+              whatsappTransport: params.whatsappTransport,
+              emailTransport: params.emailTransport,
+              razorpayGateway: params.razorpayGateway,
+            })
+          )
+        );
 
-      const res = await dispatchReminderJobWithLock({
-        jobId: jobItem.id,
-        workspaceId: params.workspaceId,
-        actor: params.actor,
-        contextForLinkCreation: params.contextForLinkCreation,
-        profile: params.profile,
-        bypassQuietHours: false,
-        whatsappTransport: params.whatsappTransport,
-        emailTransport: params.emailTransport,
-        razorpayGateway: params.razorpayGateway,
-      });
-
-      if (res.outcome === 'ALREADY_LOCKED') continue;
-      processedCount += 1;
-      if (res.outcome === 'SENT' || res.outcome === 'ACCEPTED') {
-        sentOrAcceptedCount += 1;
-      } else if (res.outcome === 'FAILED') {
-        failedCount += 1;
-      } else if (res.outcome === 'DEFERRED') {
-        deferredCount += 1;
-      } else {
-        skippedOrCancelledCount += 1;
+        for (const res of results) {
+          if (res.outcome === 'ALREADY_LOCKED') continue;
+          processedCount += 1;
+          if (res.outcome === 'SENT' || res.outcome === 'ACCEPTED') {
+            sentOrAcceptedCount += 1;
+          } else if (res.outcome === 'FAILED') {
+            failedCount += 1;
+          } else if (res.outcome === 'DEFERRED') {
+            deferredCount += 1;
+          } else {
+            skippedOrCancelledCount += 1;
+          }
+        }
       }
     }
 
