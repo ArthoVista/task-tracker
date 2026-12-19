@@ -5,6 +5,14 @@ function formatNotificationTimestamp(now = new Date()): string {
   return now.toISOString();
 }
 
+function assertNotificationWorkspaceId(workspaceId?: string): string {
+  const normalized = workspaceId?.trim();
+  if (!normalized) {
+    throw new Error('Drive notification requires an explicit workspaceId.');
+  }
+  return normalized;
+}
+
 /**
  * Sends a notification through the centralized NotificationDispatcherService
  * while preventing duplicate unread notifications for the same event/target.
@@ -25,7 +33,7 @@ export async function sendDeduplicatedDriveNotifications(input: {
   if (uniqueUserIds.length === 0) return 0;
 
   const result = await NotificationDispatcherService.dispatch({
-    workspaceId: input.workspaceId ?? 'default',
+    workspaceId: assertNotificationWorkspaceId(input.workspaceId),
     recipientIds: uniqueUserIds,
     actorId: input.actorId ?? null,
     category: 'DRIVE',
@@ -53,7 +61,7 @@ export async function notifyWorkspaceAdminsOfAccessRequest(input: {
   folderPath: string;
 }): Promise<number> {
   const result = await NotificationDispatcherService.dispatchToWorkspaceAdmins({
-    workspaceId: input.workspaceId ?? 'default',
+    workspaceId: assertNotificationWorkspaceId(input.workspaceId),
     actorId: input.actorId ?? null,
     category: 'DRIVE',
     eventType: 'DRIVE_ACCESS_REQUEST_SUBMITTED',
@@ -104,7 +112,7 @@ export async function notifyEmployeeOfRequestDecision(input: {
     : baseMessage;
 
   return sendDeduplicatedDriveNotifications({
-    workspaceId: input.workspaceId ?? 'default',
+    workspaceId: assertNotificationWorkspaceId(input.workspaceId),
     actorId: input.actorId ?? null,
     userIds: [input.requesterId],
     title: titleMap[input.decision],

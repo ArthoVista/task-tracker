@@ -41,6 +41,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: employee,
       targetFolderId: 'gst',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants: [viewOnlyGrant],
     });
@@ -89,6 +90,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: employee,
       targetFolderId: 'gst_reg',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants,
       now,
@@ -104,6 +106,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: employee,
       targetFolderId: 'gst_ret',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants,
       now,
@@ -117,6 +120,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: employee,
       targetFolderId: 'kyc',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants,
       now,
@@ -129,6 +133,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: manager,
       targetFolderId: 'gst',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants: [],
       now,
@@ -146,6 +151,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: employee,
       targetFolderId: 'gst_reg',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants: [
         {
@@ -171,6 +177,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: employee,
       targetFolderId: 'gst',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants: [
         {
@@ -196,6 +203,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: employee,
       targetFolderId: 'gst_reg',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants: [
         {
@@ -219,6 +227,7 @@ describe('Drive Management Phase 3: Access Management, Inheritance, Expiry & Cap
       user: employee,
       targetFolderId: 'gst',
       targetWorkspaceId: 'default',
+      userWorkspaceId: 'default',
       parentMap,
       grants: [
         {

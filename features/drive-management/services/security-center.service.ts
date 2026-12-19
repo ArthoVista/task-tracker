@@ -1,3 +1,4 @@
+import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
 import { prisma } from '@/lib/prisma';
 import { recordDriveActivityLog } from '../lib/audit';
 import { runPermissionDriftReconciliation } from '../lib/google-drive/sync';
@@ -73,7 +74,7 @@ export function validatePermissionAgainstSecurityPolicy(input: {
 }
 
 export async function getWorkspaceSecurityPolicy(
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<DriveSecurityPolicyDTO> {
   const row = await prisma.driveSecurityPolicy.findUnique({
     where: { workspaceId },
@@ -256,7 +257,7 @@ export async function runComprehensiveSecurityScan(input: {
   newFindingsCount: number;
   googleSkipped: boolean;
 }> {
-  const workspaceId = input.workspaceId ?? 'default';
+  const workspaceId = resolveDriveWorkspaceId(input.workspaceId);
   const now = new Date();
   const since24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
@@ -377,7 +378,7 @@ export async function runComprehensiveSecurityScan(input: {
 }
 
 export async function loadSecurityCenterData(
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<SecurityCenterDataDTO> {
   const [connection, policy, findingRows, securityEvents, users, clients, folders] =
     await Promise.all([

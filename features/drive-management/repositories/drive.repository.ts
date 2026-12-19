@@ -1,7 +1,11 @@
 import { prisma } from '@/lib/prisma';
 
 export function resolveDriveWorkspaceId(workspaceId?: string | null): string {
-  return workspaceId || 'default';
+  const normalized = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  if (!normalized) {
+    throw new Error('Workspace context is required for Drive Management operations.');
+  }
+  return normalized;
 }
 
 export async function findActiveDriveWorkspaceUsers(workspaceId: string) {

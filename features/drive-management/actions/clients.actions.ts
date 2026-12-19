@@ -27,7 +27,6 @@ import type {
 } from '../types';
 import { computeUpdatedFolderPath } from '../utils';
 
-const WORKSPACE_ID = 'default';
 
 function mapClientRow(row: {
   id: string;
@@ -175,6 +174,7 @@ export async function createDriveClientAction(
 ): Promise<ActionResult<{ client: DriveClientDTO }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = createClientSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -207,7 +207,7 @@ export async function createDriveClientAction(
     const createdClient = await prisma.$transaction(async (tx) => {
       const client = await tx.driveClient.create({
         data: {
-          workspaceId: WORKSPACE_ID,
+          workspaceId: workspaceId,
           name: input.name,
           code: input.code,
           contactPerson: input.contactPerson,
@@ -222,7 +222,7 @@ export async function createDriveClientAction(
 
       const rootFolder = await tx.driveFolder.create({
         data: {
-          workspaceId: WORKSPACE_ID,
+          workspaceId: workspaceId,
           clientId: client.id,
           parentId: null,
           name: input.name,
@@ -248,7 +248,7 @@ export async function createDriveClientAction(
           // Level 1: batch service folders
           const createdServiceFolders = await tx.driveFolder.createManyAndReturn({
             data: uniqueServices.map((service) => ({
-              workspaceId: WORKSPACE_ID,
+              workspaceId: workspaceId,
               clientId: client.id,
               parentId: rootFolder.id,
               name: service,
@@ -263,7 +263,7 @@ export async function createDriveClientAction(
           // Level 2: batch Documents folders
           const createdDocsFolders = await tx.driveFolder.createManyAndReturn({
             data: createdServiceFolders.map((svc) => ({
-              workspaceId: WORKSPACE_ID,
+              workspaceId: workspaceId,
               clientId: client.id,
               parentId: svc.id,
               name: 'Documents',
@@ -290,7 +290,7 @@ export async function createDriveClientAction(
             for (const docsFolder of createdDocsFolders) {
               for (const sub of uniqueDocSubfolders) {
                 level3Payloads.push({
-                  workspaceId: WORKSPACE_ID,
+                  workspaceId: workspaceId,
                   clientId: client.id,
                   parentId: docsFolder.id,
                   name: sub,
@@ -362,7 +362,7 @@ export async function createDriveClientAction(
               const parent = createdByPath.get(item.parentPath);
               if (!parent) return null;
               return {
-                workspaceId: WORKSPACE_ID,
+                workspaceId: workspaceId,
                 clientId: client.id,
                 parentId: parent.id,
                 name: item.name,
@@ -404,7 +404,7 @@ export async function createDriveClientAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'CLIENT_CREATED',
       clientId: createdClient.id,
@@ -429,6 +429,7 @@ export async function updateDriveClientAction(
 ): Promise<ActionResult<{ client: DriveClientDTO }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = updateClientSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -441,7 +442,7 @@ export async function updateDriveClientAction(
     const existing = await prisma.driveClient.findUnique({
       where: { id: input.clientId },
     });
-    if (!existing || existing.workspaceId !== WORKSPACE_ID) {
+    if (!existing || existing.workspaceId !== workspaceId) {
       return { ok: false, error: 'Client not found.' };
     }
 
@@ -503,7 +504,7 @@ export async function updateDriveClientAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'CLIENT_UPDATED',
       clientId: updated.id,
@@ -524,6 +525,7 @@ export async function archiveDriveClientAction(
 ): Promise<ActionResult<{ client: DriveClientDTO }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = archiveClientSchema.safeParse(rawInput);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid archive request.' };
@@ -532,7 +534,7 @@ export async function archiveDriveClientAction(
     const existing = await prisma.driveClient.findUnique({
       where: { id: parsed.data.clientId },
     });
-    if (!existing || existing.workspaceId !== WORKSPACE_ID) {
+    if (!existing || existing.workspaceId !== workspaceId) {
       return { ok: false, error: 'Client not found.' };
     }
 
@@ -551,7 +553,7 @@ export async function archiveDriveClientAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'CLIENT_ARCHIVED',
       clientId: updated.id,

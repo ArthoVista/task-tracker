@@ -76,9 +76,14 @@ export async function recordDriveActivityLog(input: {
     const ipAddress = forwardedFor.split(',')[0]?.trim() || hdrs?.get('x-real-ip') || '';
     const userAgent = hdrs?.get('user-agent') ?? '';
 
+    const workspaceId = input.workspaceId?.trim();
+    if (!workspaceId) {
+      throw new Error('Drive audit log requires an explicit workspaceId.');
+    }
+
     await prisma.driveActivityLog.create({
       data: {
-        workspaceId: input.workspaceId ?? 'default',
+        workspaceId,
         actorId: input.actorId ?? null,
         action: input.action,
         clientId: input.clientId ?? null,
@@ -121,19 +126,25 @@ export async function recordDriveActivityLogsBatch(
     const userAgent = (hdrs?.get('user-agent') ?? '').slice(0, 256);
 
     await prisma.driveActivityLog.createMany({
-      data: entries.map((input) => ({
-        workspaceId: input.workspaceId ?? 'default',
-        actorId: input.actorId ?? null,
-        action: input.action,
-        clientId: input.clientId ?? null,
-        folderId: input.folderId ?? null,
-        documentId: input.documentId ?? null,
-        targetLabel: sanitizeAuditString(input.targetLabel),
-        ipAddress,
-        userAgent,
-        success: input.success ?? true,
-        metadata: JSON.stringify(sanitizeDriveMetadata(input.metadata)),
-      })),
+      data: entries.map((input) => {
+        const workspaceId = input.workspaceId?.trim();
+        if (!workspaceId) {
+          throw new Error('Drive audit log batch entry requires an explicit workspaceId.');
+        }
+        return {
+          workspaceId,
+          actorId: input.actorId ?? null,
+          action: input.action,
+          clientId: input.clientId ?? null,
+          folderId: input.folderId ?? null,
+          documentId: input.documentId ?? null,
+          targetLabel: sanitizeAuditString(input.targetLabel),
+          ipAddress,
+          userAgent,
+          success: input.success ?? true,
+          metadata: JSON.stringify(sanitizeDriveMetadata(input.metadata)),
+        };
+      }),
     });
   } catch (err) {
     console.error('[DriveAudit] Failed to record batched activity logs:', err);

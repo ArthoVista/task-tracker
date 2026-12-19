@@ -244,23 +244,42 @@ export async function fetchGoogleAboutUser(
   };
 }
 
+const inFlightTokenRefresh = new Map<
+  string,
+  Promise<{ accessToken: string; authMethod: 'OAUTH' | 'SERVICE_ACCOUNT' }>
+>();
+
 /**
  * Resolves a fresh valid Bearer access token for a workspace's configured Google Drive connection.
+ * Uses per-workspace single-flight locking to prevent concurrent refresh races.
  * Refreshes OAuth tokens automatically when near expiry; marks status TOKEN_EXPIRED on revoked refresh tokens.
  */
 export async function getValidWorkspaceGoogleToken(
-  workspaceId = 'default',
+  workspaceId: string,
   options?: {
     env?: Record<string, string | undefined>;
     fetchImpl?: FetchLike;
   }
 ): Promise<{ accessToken: string; authMethod: 'OAUTH' | 'SERVICE_ACCOUNT' }> {
+  const resolvedWorkspaceId = workspaceId?.trim();
+  if (!resolvedWorkspaceId) {
+    throw new GoogleDriveApiError(
+      'Workspace context is required for Google Drive token resolution.',
+      { status: 400, reason: 'WORKSPACE_REQUIRED', retryable: false }
+    );
+  }
+
+  const existing = inFlightTokenRefresh.get(resolvedWorkspaceId);
+  if (existing) {
+    return existing;
+  }
+
   const env = options?.env ?? process.env;
   const fetchImpl = options?.fetchImpl;
   const envConfig = inspectGoogleDriveEnvConfig(env);
 
   const integration = await prisma.driveGoogleIntegration.findUnique({
-    where: { workspaceId },
+    where: { workspaceId: resolvedWorkspaceId },
   });
 
   // 1. OAuth connection stored in PostgreSQL
@@ -284,56 +303,76 @@ export async function getValidWorkspaceGoogleToken(
           iv: integration.accessTokenIv,
           tag: integration.accessTokenTag,
         },
-        workspaceId,
+        resolvedWorkspaceId,
         env
       );
       return { accessToken, authMethod: 'OAUTH' };
     }
 
-    const refreshToken = decryptGoogleToken(
-      {
-        ciphertext: integration.encryptedRefreshToken,
-        iv: integration.refreshTokenIv,
-        tag: integration.refreshTokenTag,
-      },
-      workspaceId,
-      env
-    );
+    const refreshTask = (async (): Promise<{
+      accessToken: string;
+      authMethod: 'OAUTH' | 'SERVICE_ACCOUNT';
+    }> => {
+      const refreshToken = decryptGoogleToken(
+        {
+          ciphertext: integration.encryptedRefreshToken,
+          iv: integration.refreshTokenIv,
+          tag: integration.refreshTokenTag,
+        },
+        resolvedWorkspaceId,
+        env
+      );
 
+      try {
+        const refreshed = await refreshOAuthAccessToken({
+          refreshToken,
+          clientId: envConfig.clientId!,
+          clientSecret: envConfig.clientSecret!,
+          fetchImpl,
+        });
+
+        const encryptedAccess = encryptGoogleToken(
+          refreshed.access_token,
+          resolvedWorkspaceId,
+          env
+        );
+        const tokenExpiresAt = new Date(
+          Date.now() + (refreshed.expires_in || 3600) * 1000
+        );
+
+        await prisma.driveGoogleIntegration.update({
+          where: { workspaceId: resolvedWorkspaceId },
+          data: {
+            status: 'CONNECTED',
+            encryptedAccessToken: encryptedAccess.ciphertext,
+            accessTokenIv: encryptedAccess.iv,
+            accessTokenTag: encryptedAccess.tag,
+            tokenExpiresAt,
+            lastError: '',
+          },
+        });
+
+        return { accessToken: refreshed.access_token, authMethod: 'OAUTH' };
+      } catch (err) {
+        await prisma.driveGoogleIntegration.update({
+          where: { workspaceId: resolvedWorkspaceId },
+          data: {
+            status: 'TOKEN_EXPIRED',
+            lastError:
+              err instanceof Error
+                ? err.message
+                : 'Google OAuth refresh token expired or revoked.',
+          },
+        });
+        throw err;
+      }
+    })();
+
+    inFlightTokenRefresh.set(resolvedWorkspaceId, refreshTask);
     try {
-      const refreshed = await refreshOAuthAccessToken({
-        refreshToken,
-        clientId: envConfig.clientId,
-        clientSecret: envConfig.clientSecret,
-        fetchImpl,
-      });
-
-      const encryptedAccess = encryptGoogleToken(refreshed.access_token, workspaceId, env);
-      const tokenExpiresAt = new Date(Date.now() + (refreshed.expires_in || 3600) * 1000);
-
-      await prisma.driveGoogleIntegration.update({
-        where: { workspaceId },
-        data: {
-          status: 'CONNECTED',
-          encryptedAccessToken: encryptedAccess.ciphertext,
-          accessTokenIv: encryptedAccess.iv,
-          accessTokenTag: encryptedAccess.tag,
-          tokenExpiresAt,
-          lastError: '',
-        },
-      });
-
-      return { accessToken: refreshed.access_token, authMethod: 'OAUTH' };
-    } catch (err) {
-      await prisma.driveGoogleIntegration.update({
-        where: { workspaceId },
-        data: {
-          status: 'TOKEN_EXPIRED',
-          lastError:
-            err instanceof Error ? err.message : 'Google OAuth refresh token expired or revoked.',
-        },
-      });
-      throw err;
+      return await refreshTask;
+    } finally {
+      inFlightTokenRefresh.delete(resolvedWorkspaceId);
     }
   }
 

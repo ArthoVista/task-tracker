@@ -69,7 +69,6 @@ export function ActivityLogsClient() {
   const loadLogs = useCallback(async () => {
     setLoading(true);
     const logsRes = await listActivityLogsAction({
-      workspaceId: 'default',
       search,
       employeeId,
       action,
@@ -154,7 +153,6 @@ export function ActivityLogsClient() {
     setExporting(true);
     setError(null);
     const res = await exportActivityLogsAction({
-      workspaceId: 'default',
       search,
       employeeId,
       action,

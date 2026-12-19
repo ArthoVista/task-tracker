@@ -251,7 +251,10 @@ export async function syncSinglePermissionWithGoogle(input: {
   skipped: boolean;
   error?: string;
 }> {
-  const workspaceId = input.workspaceId ?? 'default';
+  const workspaceId = input.workspaceId?.trim();
+  if (!workspaceId) {
+    throw new Error('Workspace context is required for Google Drive sync operations.');
+  }
   const perm = await prisma.driveFolderPermission.findUnique({
     where: { id: input.permissionId },
     include: {
@@ -449,7 +452,10 @@ export async function syncWorkspaceSharedDrives(input: {
   actorId: string;
   fetchImpl?: FetchLike;
 }): Promise<{ syncedDrivesCount: number }> {
-  const workspaceId = input.workspaceId ?? 'default';
+  const workspaceId = input.workspaceId?.trim();
+  if (!workspaceId) {
+    throw new Error('Workspace context is required for Google Drive sync operations.');
+  }
   const { accessToken } = await getValidWorkspaceGoogleToken(workspaceId, {
     fetchImpl: input.fetchImpl,
   });
@@ -623,7 +629,10 @@ export async function runControlledGoogleDriveSync(input: {
   conflictsDetected: number;
   remoteDeletedDetected: number;
 }> {
-  const workspaceId = input.workspaceId ?? 'default';
+  const workspaceId = input.workspaceId?.trim();
+  if (!workspaceId) {
+    throw new Error('Workspace context is required for Google Drive sync operations.');
+  }
   const mode = input.mode ?? 'INCREMENTAL';
   const { accessToken } = await getValidWorkspaceGoogleToken(workspaceId, {
     fetchImpl: input.fetchImpl,
@@ -991,7 +1000,10 @@ export async function runPermissionDriftReconciliation(input: {
   actorId: string;
   fetchImpl?: FetchLike;
 }): Promise<{ checkedFolders: number; findingsCreatedOrUpdated: number }> {
-  const workspaceId = input.workspaceId ?? 'default';
+  const workspaceId = input.workspaceId?.trim();
+  if (!workspaceId) {
+    throw new Error('Workspace context is required for Google Drive sync operations.');
+  }
   const { accessToken } = await getValidWorkspaceGoogleToken(workspaceId, {
     fetchImpl: input.fetchImpl,
   });
@@ -1147,7 +1159,10 @@ export async function createOrLinkRemoteFolder(input: {
   actorId: string;
   fetchImpl?: FetchLike;
 }): Promise<{ googleFolderId: string; googleDriveId: string | null }> {
-  const workspaceId = input.workspaceId ?? 'default';
+  const workspaceId = input.workspaceId?.trim();
+  if (!workspaceId) {
+    throw new Error('Workspace context is required for Google Drive sync operations.');
+  }
   const { accessToken } = await getValidWorkspaceGoogleToken(workspaceId, {
     fetchImpl: input.fetchImpl,
   });

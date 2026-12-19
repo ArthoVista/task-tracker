@@ -22,12 +22,15 @@ export async function exportPermissionMatrixAction(
       return { ok: false, error: 'Invalid matrix export filter parameters.' };
     }
 
-    const entries = await loadAllMatchedMatrixEntries(parsed.data);
+    const entries = await loadAllMatchedMatrixEntries({
+      ...parsed.data,
+      workspaceId: admin.workspaceId,
+    });
     const csvContent = buildPermissionMatrixCsv(entries);
     const dateSlug = new Date().toISOString().slice(0, 10);
 
     await recordDriveActivityLog({
-      workspaceId: 'default',
+      workspaceId: admin.workspaceId,
       actorId: admin.id,
       action: 'PERMISSION_EXPORTED',
       targetLabel: `Permission Matrix CSV (${entries.length} rows)`,
@@ -61,12 +64,15 @@ export async function exportTeamAccessAction(
       return { ok: false, error: 'Invalid team export filter parameters.' };
     }
 
-    const data = await loadTeamAccessData(parsed.data);
+    const data = await loadTeamAccessData({
+      ...parsed.data,
+      workspaceId: admin.workspaceId,
+    });
     const csvContent = buildTeamAccessCsv(data.members);
     const dateSlug = new Date().toISOString().slice(0, 10);
 
     await recordDriveActivityLog({
-      workspaceId: 'default',
+      workspaceId: admin.workspaceId,
       actorId: admin.id,
       action: 'PERMISSION_EXPORTED',
       targetLabel: `Team Access CSV (${data.members.length} rows)`,

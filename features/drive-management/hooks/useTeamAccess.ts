@@ -52,7 +52,6 @@ export function useTeamAccess() {
     setLoading(true);
     setError(null);
     const teamRes = await getTeamAccessAction({
-      workspaceId: 'default',
       ...activeFilters,
     });
     if (teamRes.ok) {
@@ -149,7 +148,7 @@ export function useTeamAccess() {
   const exportCsv = useCallback(async () => {
     setExporting(true);
     setError(null);
-    const res = await exportTeamAccessAction({ workspaceId: 'default', ...filters });
+    const res = await exportTeamAccessAction({ ...filters });
     setExporting(false);
     if (!res.ok) {
       setError(res.error);

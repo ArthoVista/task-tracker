@@ -1,3 +1,4 @@
+import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
 import { prisma } from '@/lib/prisma';
 import { evaluateEffectiveFolderPermission } from './authorization.service';
 import type {
@@ -170,7 +171,7 @@ export function buildEvaluatedMatrixEntries(input: {
 } {
   const now = input.now ?? new Date();
   const soonCutoff = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
-  const workspaceId = input.filters.workspaceId ?? 'default';
+  const workspaceId = resolveDriveWorkspaceId(input.filters.workspaceId);
   const viewMode: MatrixViewMode = input.filters.viewMode ?? 'employee';
   const page = Math.max(1, input.filters.page ?? 1);
   const pageSize = Math.max(5, Math.min(200, input.filters.pageSize ?? 25));
@@ -393,7 +394,7 @@ export function buildEvaluatedMatrixEntries(input: {
   };
 }
 
-async function fetchMatrixDataset(workspaceId = 'default') {
+async function fetchMatrixDataset(workspaceId: string) {
   const [users, clients, folders, grants, departments] = await Promise.all([
     prisma.user.findMany({
       include: {
@@ -505,7 +506,7 @@ async function fetchMatrixDataset(workspaceId = 'default') {
 export async function loadPermissionMatrixData(
   filters: MatrixFilterInput
 ): Promise<PermissionMatrixResultDTO> {
-  const workspaceId = filters.workspaceId ?? 'default';
+  const workspaceId = resolveDriveWorkspaceId(filters.workspaceId);
   const dataset = await fetchMatrixDataset(workspaceId);
   const evaluated = buildEvaluatedMatrixEntries({
     employees: dataset.employees,
@@ -528,7 +529,7 @@ export async function loadPermissionMatrixData(
 export async function loadAllMatchedMatrixEntries(
   filters: MatrixFilterInput
 ): Promise<PermissionMatrixEntryDTO[]> {
-  const workspaceId = filters.workspaceId ?? 'default';
+  const workspaceId = resolveDriveWorkspaceId(filters.workspaceId);
   const dataset = await fetchMatrixDataset(workspaceId);
   const evaluated = buildEvaluatedMatrixEntries({
     employees: dataset.employees,
@@ -546,7 +547,7 @@ export async function loadPermissionDetails(input: {
   capability?: MatrixPermissionCapabilityKey | null;
   workspaceId?: string;
 }): Promise<PermissionDetailsDTO | null> {
-  const workspaceId = input.workspaceId ?? 'default';
+  const workspaceId = resolveDriveWorkspaceId(input.workspaceId);
   const dataset = await fetchMatrixDataset(workspaceId);
   const targetUser = dataset.employees.find((e) => e.id === input.userId);
   const targetFolder = dataset.folders.find((f) => f.id === input.folderId);

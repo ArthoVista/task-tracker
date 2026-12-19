@@ -92,7 +92,6 @@ export function AccessRequestsClient() {
   const loadData = useCallback(async () => {
     setLoading(true);
     const reqRes = await listAdminAccessRequestsAction({
-      workspaceId: 'default',
       employeeId,
       clientId,
       folderId,

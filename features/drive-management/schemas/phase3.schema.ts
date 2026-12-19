@@ -10,7 +10,7 @@ export const permissionCapabilitiesSchema = z.object({
 });
 
 export const listAccessAssignmentsSchema = z.object({
-  workspaceId: z.string().trim().min(1).max(64).default('default'),
+  workspaceId: z.string().trim().min(1).max(64).optional(),
   searchEmployee: z.string().trim().max(120).optional().default(''),
   searchClient: z.string().trim().max(120).optional().default(''),
   departmentId: z.string().trim().max(128).optional().default('ALL'),

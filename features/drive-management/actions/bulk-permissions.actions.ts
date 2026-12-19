@@ -28,7 +28,6 @@ import type {
   DrivePermissionCapabilities,
 } from '../types';
 
-const WORKSPACE_ID = 'default';
 
 async function loadBulkTargets(
   userIds: string[],
@@ -454,7 +453,7 @@ export async function bulkUpdatePermissionsAction(
     // Record all affected employee-folder pairs in a single sanitized batch
     await recordDriveActivityLogsBatch(
       pendingLogs.map((logItem) => ({
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         actorId: admin.id,
         action: logItem.action,
         clientId: logItem.clientId,

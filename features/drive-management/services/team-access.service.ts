@@ -1,3 +1,4 @@
+import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
 import { prisma } from '@/lib/prisma';
 import { evaluateEffectiveFolderPermission } from './authorization.service';
 import type {
@@ -162,7 +163,7 @@ export function buildTeamAccessSummary(input: {
         user: { id: emp.id, isAdmin: emp.isAdmin, roleName: emp.systemRole },
         targetFolderId: folder.id,
         targetWorkspaceId: folder.workspaceId,
-        userWorkspaceId: input.filters.workspaceId ?? 'default',
+        userWorkspaceId: resolveDriveWorkspaceId(input.filters.workspaceId),
         parentMap,
         grants: evaluatable,
         now,
@@ -399,7 +400,7 @@ export function buildTeamAccessSummary(input: {
 export async function loadTeamAccessData(
   filters: TeamAccessFilterInput
 ): Promise<TeamAccessResultDTO> {
-  const workspaceId = filters.workspaceId ?? 'default';
+  const workspaceId = resolveDriveWorkspaceId(filters.workspaceId);
 
   const [users, clients, folders, grants, departments, activityLogs] = await Promise.all([
     prisma.user.findMany({
@@ -540,7 +541,7 @@ export async function loadTeamAccessData(
 
 export async function loadEmployeeAccessDetails(
   userId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<EmployeeAccessDetailsDTO | null> {
   const user = await prisma.user.findUnique({
     where: { id: userId },

@@ -21,12 +21,15 @@ export async function getTeamAccessAction(
   rawFilters?: unknown
 ): Promise<ActionResult<TeamAccessResultDTO>> {
   try {
-    await requireDrivePortalPermission('drive.access.manage');
+    const admin = await requireDrivePortalPermission('drive.access.manage');
     const parsed = teamAccessFilterSchema.safeParse(rawFilters ?? {});
     if (!parsed.success) {
       return { ok: false, error: 'Invalid Team Access filter parameters.' };
     }
-    const data = await loadTeamAccessData(parsed.data);
+    const data = await loadTeamAccessData({
+      ...parsed.data,
+      workspaceId: admin.workspaceId,
+    });
     return { ok: true, data };
   } catch (err) {
     return { ok: false, error: getActionErrorMessage(err) };
@@ -37,7 +40,7 @@ export async function getEmployeeAccessDetailsAction(
   rawInput: unknown
 ): Promise<ActionResult<EmployeeAccessDetailsDTO>> {
   try {
-    await requireDrivePortalPermission('drive.access.manage');
+    const admin = await requireDrivePortalPermission('drive.access.manage');
     const parsed =
       typeof rawInput === 'string'
         ? employeeIdQuerySchema.safeParse({ userId: rawInput })
@@ -47,7 +50,7 @@ export async function getEmployeeAccessDetailsAction(
       return { ok: false, error: 'Invalid employee ID.' };
     }
 
-    const details = await loadEmployeeAccessDetails(parsed.data.userId, 'default');
+    const details = await loadEmployeeAccessDetails(parsed.data.userId, admin.workspaceId);
     if (!details) {
       return { ok: false, error: 'Employee record not found.' };
     }
@@ -61,8 +64,8 @@ export async function getTeamAccessAnalyticsAction(): Promise<
   ActionResult<TeamAccessAnalyticsDTO>
 > {
   try {
-    await requireDrivePortalPermission('drive.access.manage');
-    const data = await loadTeamAccessData({ workspaceId: 'default' });
+    const admin = await requireDrivePortalPermission('drive.access.manage');
+    const data = await loadTeamAccessData({ workspaceId: admin.workspaceId });
     return { ok: true, data: data.analytics };
   } catch (err) {
     return { ok: false, error: getActionErrorMessage(err) };

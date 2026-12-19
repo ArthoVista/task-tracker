@@ -1,5 +1,7 @@
 'use server';
 
+import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
+
 import { prisma } from '@/lib/prisma';
 import { getActionErrorMessage } from '@/lib/rbac';
 import type { ActionResult } from '@/types';
@@ -15,14 +17,14 @@ import {
 } from '../services/security-center.service';
 import type { SecurityCenterDataDTO } from '../types';
 
-const WORKSPACE_ID = 'default';
 
 export async function getDriveSecurityAuditDataAction(): Promise<
   ActionResult<SecurityCenterDataDTO>
 > {
   try {
-    await requireDrivePortalPermission('drive.security.view');
-    const data = await loadSecurityCenterData(WORKSPACE_ID);
+    const admin = await requireDrivePortalPermission('drive.security.view');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
+    const data = await loadSecurityCenterData(workspaceId);
     return { ok: true, data };
   } catch (err) {
     return { ok: false, error: getActionErrorMessage(err) };
@@ -39,8 +41,9 @@ export async function runSecurityScanAction(): Promise<
 > {
   try {
     const admin = await requireDrivePortalPermission('drive.security.view');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const res = await runComprehensiveSecurityScan({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
     });
     return { ok: true, data: res };
@@ -54,6 +57,7 @@ export async function resolveDriveSecurityFindingAction(
 ): Promise<ActionResult<{ findingId: string; status: string }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.security.view');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = securityFindingUpdateSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -65,7 +69,7 @@ export async function resolveDriveSecurityFindingAction(
     const finding = await prisma.driveSecurityFinding.findUnique({
       where: { id: parsed.data.findingId },
     });
-    if (!finding || finding.workspaceId !== WORKSPACE_ID) {
+    if (!finding || finding.workspaceId !== workspaceId) {
       return { ok: false, error: 'Security finding not found.' };
     }
 
@@ -107,7 +111,7 @@ export async function resolveDriveSecurityFindingAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'SECURITY_REMEDIATED',
       clientId: finding.clientId,
@@ -131,15 +135,16 @@ export async function updateSecurityPolicyAction(
 ): Promise<ActionResult<{ updated: boolean }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.security.view');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = securityPolicySchema.safeParse(rawInput);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid security policy configuration.' };
     }
 
     await prisma.driveSecurityPolicy.upsert({
-      where: { workspaceId: WORKSPACE_ID },
+      where: { workspaceId: workspaceId },
       create: {
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         ...parsed.data,
         updatedById: admin.id,
       },
@@ -150,7 +155,7 @@ export async function updateSecurityPolicyAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'SECURITY_REMEDIATED',
       targetLabel: 'Updated Workspace Drive Security Policies',

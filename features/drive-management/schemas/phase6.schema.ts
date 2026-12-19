@@ -28,7 +28,7 @@ export const cancelAccessRequestSchema = z.object({
 });
 
 export const adminRequestsFilterSchema = z.object({
-  workspaceId: z.string().trim().min(1).max(64).default('default'),
+  workspaceId: z.string().trim().min(1).max(64).optional(),
   employeeId: z.string().trim().max(128).optional().default('ALL'),
   clientId: z.string().trim().max(128).optional().default('ALL'),
   folderId: z.string().trim().max(128).optional().default('ALL'),
@@ -60,7 +60,7 @@ export const rejectAccessRequestSchema = z.object({
 });
 
 export const activityLogsFilterSchema = z.object({
-  workspaceId: z.string().trim().min(1).max(64).default('default'),
+  workspaceId: z.string().trim().min(1).max(64).optional(),
   search: z.string().trim().max(160).optional().default(''),
   employeeId: z.string().trim().max(128).optional().default('ALL'),
   action: z.string().trim().max(80).optional().default('ALL'),

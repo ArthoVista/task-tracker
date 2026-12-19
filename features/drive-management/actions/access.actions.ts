@@ -35,7 +35,6 @@ import type {
   DrivePermissionStatus,
 } from '../types';
 
-const WORKSPACE_ID = 'default';
 
 const PERMISSION_HISTORY_ACTIONS = [
   'PERMISSION_GRANTED',
@@ -306,6 +305,7 @@ export async function assignFolderPermissionAction(
 ): Promise<ActionResult<{ assignedCount: number; googleSyncStatus?: string; googleSyncWarning?: string }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.access.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = assignFolderPermissionSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -334,18 +334,18 @@ export async function assignFolderPermissionAction(
         where: {
           id: { in: folderIds },
           clientId,
-          workspaceId: WORKSPACE_ID,
+          workspaceId: workspaceId,
           isArchived: false,
         },
         select: { id: true, path: true, isSensitive: true },
       }),
-      getWorkspaceSecurityPolicy(WORKSPACE_ID),
+      getWorkspaceSecurityPolicy(workspaceId),
     ]);
 
     if (!targetUser || targetUser.status !== 'ACTIVE') {
       return { ok: false, error: 'Target employee must be an active workspace member.' };
     }
-    if (!client || client.workspaceId !== WORKSPACE_ID) {
+    if (!client || client.workspaceId !== workspaceId) {
       return { ok: false, error: 'Client not found.' };
     }
     if (validFolders.length !== folderIds.length) {
@@ -433,7 +433,7 @@ export async function assignFolderPermissionAction(
         toUpdateIds.push(existing.id);
       } else {
         toCreatePayloads.push({
-          workspaceId: WORKSPACE_ID,
+          workspaceId: workspaceId,
           clientId,
           folderId: folder.id,
           userId,
@@ -490,7 +490,7 @@ export async function assignFolderPermissionAction(
           syncSinglePermissionWithGoogle({
             permissionId: permId,
             actorId: admin.id,
-            workspaceId: WORKSPACE_ID,
+            workspaceId: workspaceId,
           })
         )
       );
@@ -503,7 +503,7 @@ export async function assignFolderPermissionAction(
 
     await recordDriveActivityLogsBatch(
       auditPayloads.map((item) => ({
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         actorId: admin.id,
         action: item.isUpdate ? 'PERMISSION_UPDATED' : 'PERMISSION_GRANTED',
         clientId,
@@ -524,7 +524,7 @@ export async function assignFolderPermissionAction(
     );
 
     await NotificationDispatcherService.dispatch({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       recipientIds: [targetUser.id],
       actorId: admin.id,
       category: 'DRIVE',
@@ -679,7 +679,7 @@ export async function bulkAssignPermissionsAction(
     for (const user of users) {
       for (const folder of folders) {
         batchLogs.push({
-          workspaceId: WORKSPACE_ID,
+          workspaceId: workspaceId,
           actorId: admin.id,
           action: 'BULK_PERMISSION_ASSIGNED',
           clientId: folder.clientId,
@@ -696,7 +696,7 @@ export async function bulkAssignPermissionsAction(
     await recordDriveActivityLogsBatch(batchLogs);
 
     await NotificationDispatcherService.dispatch({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       recipientIds: users.map((u) => u.id),
       actorId: admin.id,
       category: 'DRIVE',
@@ -723,6 +723,7 @@ export async function revokeFolderPermissionAction(
 ): Promise<ActionResult<{ permissionId: string; googleSyncWarning?: string }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.access.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = revokeFolderPermissionSchema.safeParse(rawInput);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid revocation request.' };
@@ -735,7 +736,7 @@ export async function revokeFolderPermissionAction(
         folder: { select: { id: true, path: true } },
       },
     });
-    if (!existing || existing.workspaceId !== WORKSPACE_ID) {
+    if (!existing || existing.workspaceId !== workspaceId) {
       return { ok: false, error: 'Permission assignment not found.' };
     }
 
@@ -747,11 +748,11 @@ export async function revokeFolderPermissionAction(
     const syncRes = await syncSinglePermissionWithGoogle({
       permissionId: existing.id,
       actorId: admin.id,
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'PERMISSION_REVOKED',
       clientId: existing.clientId,
@@ -773,7 +774,7 @@ export async function revokeFolderPermissionAction(
     });
 
     await NotificationDispatcherService.dispatch({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       recipientIds: [existing.user.id],
       actorId: admin.id,
       category: 'DRIVE',
@@ -809,12 +810,13 @@ export async function listPermissionMatrixRowsAction(): Promise<
   ActionResult<{ rows: DrivePermissionMatrixRowDTO[] }>
 > {
   try {
-    await requireDrivePortalPermission('drive.access.manage');
+    const admin = await requireDrivePortalPermission('drive.access.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const now = new Date();
 
     const [permRows, allFolders] = await Promise.all([
       prisma.driveFolderPermission.findMany({
-        where: { workspaceId: WORKSPACE_ID },
+        where: { workspaceId: workspaceId },
         include: {
           user: {
             select: {
@@ -832,7 +834,7 @@ export async function listPermissionMatrixRowsAction(): Promise<
         orderBy: [{ updatedAt: 'desc' }],
       }),
       prisma.driveFolder.findMany({
-        where: { workspaceId: WORKSPACE_ID, isArchived: false },
+        where: { workspaceId: workspaceId, isArchived: false },
         include: { client: { select: { id: true, name: true } } },
       }),
     ]);
@@ -872,7 +874,7 @@ export async function listPermissionMatrixRowsAction(): Promise<
       const inheritedEval = evaluateEffectiveFolderPermission({
         user: { id: p.userId, isAdmin: false, roleName: p.user.role.name },
         targetFolderId: p.folderId,
-        targetWorkspaceId: WORKSPACE_ID,
+        targetWorkspaceId: workspaceId,
         parentMap,
         grants: ancestorGrants,
         now,
@@ -881,7 +883,7 @@ export async function listPermissionMatrixRowsAction(): Promise<
       const effectiveEval = evaluateEffectiveFolderPermission({
         user: { id: p.userId, isAdmin: false, roleName: p.user.role.name },
         targetFolderId: p.folderId,
-        targetWorkspaceId: WORKSPACE_ID,
+        targetWorkspaceId: workspaceId,
         parentMap,
         grants: userClientGrants.map((g) => ({
           folderId: g.folderId,

@@ -66,8 +66,9 @@ export function evaluateEffectiveFolderPermission(input: {
   grants: EvaluatablePermissionGrant[];
   now?: Date;
 }): DriveEffectivePermissionDTO {
-  const expectedWs = input.userWorkspaceId ?? 'default';
-  if (input.targetWorkspaceId !== expectedWs) {
+  const expectedWs = input.userWorkspaceId?.trim();
+  const targetWs = input.targetWorkspaceId?.trim();
+  if (!expectedWs || !targetWs || targetWs !== expectedWs) {
     return {
       folderId: input.targetFolderId,
       ...NONE_CAPABILITIES,
@@ -205,7 +206,7 @@ export async function getEffectiveFolderPermissions(
     permissions?: string[];
   },
   folderId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<DriveEffectivePermissionDTO> {
   const folder = await prisma.driveFolder.findUnique({
     where: { id: folderId },
@@ -281,7 +282,7 @@ export async function canAccessDriveFolder(
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
   capability: DriveCapability = 'VIEW',
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<boolean> {
   const effective = await getEffectiveFolderPermissions(user, folderId, workspaceId);
   return Boolean(effective[CAPABILITY_COLUMN_MAP[capability]]);
@@ -291,7 +292,7 @@ export async function assertDriveFolderAccess(
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
   capability: DriveCapability = 'VIEW',
-  workspaceId = 'default',
+  workspaceId: string,
   precomputedBatchMap?: Map<string, boolean>
 ): Promise<DriveEffectivePermissionDTO> {
   if (precomputedBatchMap) {
@@ -350,7 +351,7 @@ export async function assertDriveFolderAccess(
 export async function checkDriveFoldersAccessBatch(
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   requests: Array<{ folderId: string; capability: DriveCapability }>,
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<Map<string, boolean>> {
   const result = new Map<string, boolean>();
   if (requests.length === 0) return result;
@@ -534,43 +535,43 @@ export async function checkDriveFoldersAccessBatch(
 export const canViewDriveFolder = (
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ) => canAccessDriveFolder(user, folderId, 'VIEW', workspaceId);
 
 export const canUploadDriveDocument = (
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ) => canAccessDriveFolder(user, folderId, 'UPLOAD', workspaceId);
 
 export const canEditDriveDocument = (
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ) => canAccessDriveFolder(user, folderId, 'EDIT', workspaceId);
 
 export const canDownloadDriveDocument = (
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ) => canAccessDriveFolder(user, folderId, 'DOWNLOAD', workspaceId);
 
 export const canDeleteDriveDocument = (
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ) => canAccessDriveFolder(user, folderId, 'DELETE', workspaceId);
 
 export const canShareDriveFolder = (
   user: Pick<AuthUser, 'id' | 'isAdmin' | 'roleName'>,
   folderId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ) => canAccessDriveFolder(user, folderId, 'SHARE', workspaceId);
 
 export async function touchFolderPermissionAccess(
   userId: string,
   effective: DriveEffectivePermissionDTO,
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<void> {
   const targetGrantFolderId = effective.inheritedFromFolderId ?? effective.folderId;
   if (!targetGrantFolderId || effective.source === 'NONE') return;

@@ -60,7 +60,7 @@ function mapActivityRow(row: {
  * folder access summaries directly from PostgreSQL for the specified workspace.
  */
 export async function loadDriveOverviewData(
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<DriveOverviewDataDTO> {
   return measurePerf(
     'drive:overview',

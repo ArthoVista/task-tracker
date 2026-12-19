@@ -21,12 +21,15 @@ export async function getPermissionMatrixAction(
   rawFilters?: unknown
 ): Promise<ActionResult<PermissionMatrixResultDTO>> {
   try {
-    await requireDrivePortalPermission('drive.access.manage');
+    const admin = await requireDrivePortalPermission('drive.access.manage');
     const parsed = matrixFilterSchema.safeParse(rawFilters ?? {});
     if (!parsed.success) {
       return { ok: false, error: 'Invalid Permission Matrix filter parameters.' };
     }
-    const data = await loadPermissionMatrixData(parsed.data);
+    const data = await loadPermissionMatrixData({
+      ...parsed.data,
+      workspaceId: admin.workspaceId,
+    });
     return { ok: true, data };
   } catch (err) {
     return { ok: false, error: getActionErrorMessage(err) };
@@ -37,8 +40,12 @@ export async function getPermissionMatrixStatsAction(): Promise<
   ActionResult<PermissionMatrixStatsDTO>
 > {
   try {
-    await requireDrivePortalPermission('drive.access.manage');
-    const data = await loadPermissionMatrixData({ workspaceId: 'default', page: 1, pageSize: 5 });
+    const admin = await requireDrivePortalPermission('drive.access.manage');
+    const data = await loadPermissionMatrixData({
+      workspaceId: admin.workspaceId,
+      page: 1,
+      pageSize: 5,
+    });
     return { ok: true, data: data.stats };
   } catch (err) {
     return { ok: false, error: getActionErrorMessage(err) };
@@ -49,7 +56,7 @@ export async function getPermissionDetailsAction(
   rawQuery: unknown
 ): Promise<ActionResult<PermissionDetailsDTO>> {
   try {
-    await requireDrivePortalPermission('drive.access.manage');
+    const admin = await requireDrivePortalPermission('drive.access.manage');
     const parsed = matrixDetailQuerySchema.safeParse(rawQuery);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid permission detail query.' };
@@ -58,7 +65,7 @@ export async function getPermissionDetailsAction(
       userId: parsed.data.userId,
       folderId: parsed.data.folderId,
       capability: parsed.data.capability ?? null,
-      workspaceId: 'default',
+      workspaceId: admin.workspaceId,
     });
     if (!details) {
       return { ok: false, error: 'Employee or folder assignment record not found.' };

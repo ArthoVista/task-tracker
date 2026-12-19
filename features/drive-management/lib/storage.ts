@@ -161,6 +161,71 @@ export async function readPrivateDriveObject(
   return fs.readFile(absPath);
 }
 
+export interface PrivateStorageHealthResult {
+  healthy: boolean;
+  configured: boolean;
+  writable: boolean;
+  provider: 'LOCAL_PRIVATE' | 'NOT_CONNECTED';
+  reason?: string;
+}
+
+/**
+ * Verifies private storage configuration and writability without exposing
+ * any physical filesystem paths to API clients.
+ */
+export async function checkPrivateStorageHealth(
+  env: Record<string, string | undefined> = process.env
+): Promise<PrivateStorageHealthResult> {
+  const raw = env.DRIVE_PRIVATE_STORAGE_DIR?.trim();
+  if (!raw) {
+    return {
+      healthy: false,
+      configured: false,
+      writable: false,
+      provider: 'NOT_CONNECTED',
+      reason: 'DRIVE_PRIVATE_STORAGE_DIR is not configured.',
+    };
+  }
+
+  let root: string;
+  try {
+    root = getPrivateStorageRoot(env);
+  } catch (err) {
+    return {
+      healthy: false,
+      configured: false,
+      writable: false,
+      provider: 'NOT_CONNECTED',
+      reason:
+        err instanceof Error && err.message.includes('public/')
+          ? 'DRIVE_PRIVATE_STORAGE_DIR cannot point inside the public web directory.'
+          : 'Invalid private storage configuration.',
+    };
+  }
+
+  const probeName = `.health-probe-${randomUUID()}.tmp`;
+  const probePath = resolveContainedStoragePath(root, probeName);
+  try {
+    await fs.mkdir(root, { recursive: true, mode: 0o700 });
+    await fs.writeFile(probePath, 'ok', { mode: 0o600 });
+    await fs.unlink(probePath);
+    return {
+      healthy: true,
+      configured: true,
+      writable: true,
+      provider: 'LOCAL_PRIVATE',
+    };
+  } catch {
+    return {
+      healthy: false,
+      configured: true,
+      writable: false,
+      provider: 'LOCAL_PRIVATE',
+      reason: 'Private storage directory is not writable by the server process.',
+    };
+  }
+}
+
 export async function deletePrivateDriveObject(
   storageKey: string,
   env?: Record<string, string | undefined>

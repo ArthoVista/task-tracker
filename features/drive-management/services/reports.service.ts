@@ -38,7 +38,7 @@ export interface DriveReportFilterInput {
 }
 
 export async function loadDriveAnalyticsOverview(
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<DriveAnalyticsOverviewDTO> {
   const now = new Date();
 
@@ -168,7 +168,7 @@ function buildDateWindow(dateFrom?: string, dateTo?: string) {
 
 export async function generateDriveReportData(
   input: DriveReportFilterInput,
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<DriveReportTableResultDTO> {
   const generatedAt = new Date().toISOString();
   const { from, to } = buildDateWindow(input.dateFrom, input.dateTo);

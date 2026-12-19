@@ -70,7 +70,6 @@ export function usePermissionMatrix(initialViewMode?: MatrixViewMode) {
     setLoading(true);
     setError(null);
     const matrixRes = await getPermissionMatrixAction({
-      workspaceId: 'default',
       ...activeFilters,
     });
     if (matrixRes.ok) {
@@ -231,7 +230,6 @@ export function usePermissionMatrix(initialViewMode?: MatrixViewMode) {
     setExporting(true);
     setError(null);
     const res = await exportPermissionMatrixAction({
-      workspaceId: 'default',
       ...filters,
     });
     setExporting(false);

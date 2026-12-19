@@ -11,7 +11,7 @@ export const folderSegmentSchema = z
   .refine((val) => safeNameRegex.test(val), 'Name contains invalid path characters.');
 
 export const listClientsSchema = z.object({
-  workspaceId: z.string().trim().min(1).max(64).default('default'),
+  workspaceId: z.string().trim().min(1).max(64).optional(),
   search: z.string().trim().max(120).optional().default(''),
   status: z.enum(['ALL', 'ACTIVE', 'ARCHIVED']).optional().default('ALL'),
   assignedEmployeeId: z.string().trim().max(128).optional().default('ALL'),
@@ -22,7 +22,7 @@ export const listClientsSchema = z.object({
 });
 
 export const createClientSchema = z.object({
-  workspaceId: z.string().trim().min(1).max(64).default('default'),
+  workspaceId: z.string().trim().min(1).max(64).optional(),
   name: folderSegmentSchema,
   code: z
     .string()

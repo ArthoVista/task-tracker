@@ -1,3 +1,4 @@
+import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
 import { prisma } from '@/lib/prisma';
 import { resolveWorkspaceGoogleConnectionDetails } from '../lib/integration';
 import type {
@@ -83,7 +84,7 @@ export function computeEffectiveRequestStatus(
   return 'PENDING';
 }
 
-export async function expireStalePendingRequests(workspaceId = 'default'): Promise<void> {
+export async function expireStalePendingRequests(workspaceId: string): Promise<void> {
   const now = new Date();
   await prisma.driveAccessRequest.updateMany({
     where: {
@@ -163,7 +164,7 @@ function mapRawRequestToDTO(
 
 export async function loadEmployeeRequestsData(
   requesterId: string,
-  workspaceId = 'default'
+  workspaceId: string
 ): Promise<EmployeeRequestsPageDataDTO> {
   await expireStalePendingRequests(workspaceId);
 
@@ -240,7 +241,7 @@ export async function loadAdminRequestsData(input: {
   dateFrom?: string;
   dateTo?: string;
 }): Promise<AdminAccessRequestsDataDTO> {
-  const workspaceId = input.workspaceId ?? 'default';
+  const workspaceId = resolveDriveWorkspaceId(input.workspaceId);
   await expireStalePendingRequests(workspaceId);
 
   const [allRequests, users, departments, clients, folders, existingPerms, googleConn] =

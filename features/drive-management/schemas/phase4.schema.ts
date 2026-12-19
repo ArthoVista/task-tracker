@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { permissionCapabilitiesSchema } from './phase3.schema';
 
 export const matrixFilterSchema = z.object({
-  workspaceId: z.string().trim().min(1).max(64).default('default'),
+  workspaceId: z.string().trim().min(1).max(64).optional(),
   viewMode: z.enum(['employee', 'client', 'folder']).optional().default('employee'),
   searchEmployee: z.string().trim().max(120).optional().default(''),
   searchClient: z.string().trim().max(120).optional().default(''),
@@ -30,7 +30,7 @@ export const matrixDetailQuerySchema = z.object({
 });
 
 export const teamAccessFilterSchema = z.object({
-  workspaceId: z.string().trim().min(1).max(64).default('default'),
+  workspaceId: z.string().trim().min(1).max(64).optional(),
   search: z.string().trim().max(120).optional().default(''),
   departmentId: z.string().trim().max(128).optional().default('ALL'),
   roleName: z.string().trim().max(64).optional().default('ALL'),

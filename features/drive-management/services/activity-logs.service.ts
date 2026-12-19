@@ -1,3 +1,4 @@
+import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
 import { prisma } from '@/lib/prisma';
 import { sanitizeDriveMetadata } from '../lib/audit';
 import { buildCsvDocument } from '../utils/csv-export';
@@ -192,7 +193,7 @@ export async function loadAdminActivityLogsData(
   pageData: DriveActivityLogsPageDataDTO;
   allMatched: DriveActivityLogRowDTO[];
 }> {
-  const workspaceId = filters.workspaceId ?? 'default';
+  const workspaceId = resolveDriveWorkspaceId(filters.workspaceId);
 
   const [rawLogs, users, clients, folders] = await Promise.all([
     prisma.driveActivityLog.findMany({

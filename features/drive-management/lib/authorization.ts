@@ -42,7 +42,7 @@ export function resolveDrivePortalAuthorizationForUser(
     AuthUser,
     'id' | 'workspaceId' | 'status' | 'deletedAt' | 'isAdmin' | 'roleName' | 'permissions'
   >,
-  workspaceId = 'default'
+  workspaceId?: string
 ): DrivePortalAuthorizationDecision {
   if (user.status !== 'ACTIVE' || user.deletedAt !== null) {
     return {
@@ -52,7 +52,9 @@ export function resolveDrivePortalAuthorizationForUser(
     };
   }
 
-  if (user.workspaceId !== workspaceId) {
+  const userWorkspaceId = user.workspaceId?.trim();
+  const targetWorkspaceId = workspaceId?.trim() || userWorkspaceId;
+  if (!userWorkspaceId || !targetWorkspaceId || userWorkspaceId !== targetWorkspaceId) {
     return {
       authorized: false,
       reason: 'WORKSPACE_MISMATCH',
@@ -118,7 +120,10 @@ export async function requireDrivePortalPermission(
   workspaceId?: string
 ): Promise<AuthUser> {
   const user = await requireAuth();
-  const resolvedWorkspaceId = workspaceId ?? (user.workspaceId || 'default');
+  const resolvedWorkspaceId = workspaceId?.trim() || user.workspaceId?.trim() || '';
+  if (!resolvedWorkspaceId) {
+    throw new AuthError('Forbidden: Authenticated workspace context is missing.', 403);
+  }
   const decision = resolveDrivePortalAuthorizationForUser(user, resolvedWorkspaceId);
   if (!decision.authorized) {
     throw new AuthError(decision.message, 403);
@@ -163,8 +168,16 @@ export const resolveOptionalDrivePortalContextForCurrentUser = cache(
       };
     }
 
-    const resolvedWorkspaceId = workspaceId ?? (user.workspaceId || 'default');
+    const resolvedWorkspaceId = workspaceId?.trim() || user.workspaceId?.trim() || '';
     const isMainAdmin = Boolean(user.isAdmin || user.roleName === 'ADMIN');
+    if (!resolvedWorkspaceId) {
+      return {
+        user,
+        context: null,
+        deniedReason: 'Forbidden: Authenticated workspace context is missing.',
+        isMainAdmin,
+      };
+    }
     const decision = resolveDrivePortalAuthorizationForUser(user, resolvedWorkspaceId);
     if (!decision.authorized) {
       return {

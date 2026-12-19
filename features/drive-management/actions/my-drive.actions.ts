@@ -1,5 +1,7 @@
 'use server';
 
+import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
+
 import { prisma } from '@/lib/prisma';
 import { getActionErrorMessage, requireAuth } from '@/lib/rbac';
 import type { ActionResult } from '@/types';
@@ -17,7 +19,6 @@ import type {
   MyDriveWorkspaceDataDTO,
 } from '../types';
 
-const WORKSPACE_ID = 'default';
 
 /**
  * Loads ONLY the clients, folders, and documents the authenticated user is currently permitted to VIEW.
@@ -28,6 +29,7 @@ export async function getMyDriveWorkspaceAction(
 ): Promise<ActionResult<MyDriveWorkspaceDataDTO>> {
   try {
     const user = await requireAuth();
+    const workspaceId = resolveDriveWorkspaceId(user.workspaceId);
     const parsed = myDriveQuerySchema.safeParse(rawInput ?? {});
     if (!parsed.success) {
       return { ok: false, error: 'Invalid My Drive query.' };
@@ -39,12 +41,12 @@ export async function getMyDriveWorkspaceAction(
 
     const [clients, allFolders, userPerms] = await Promise.all([
       prisma.driveClient.findMany({
-        where: { workspaceId: WORKSPACE_ID, status: 'ACTIVE' },
+        where: { workspaceId: workspaceId, status: 'ACTIVE' },
         select: { id: true, name: true, code: true, industry: true },
         orderBy: { name: 'asc' },
       }),
       prisma.driveFolder.findMany({
-        where: { workspaceId: WORKSPACE_ID, isArchived: false },
+        where: { workspaceId: workspaceId, isArchived: false },
         include: {
           owner: { select: { name: true } },
           _count: {
@@ -59,7 +61,7 @@ export async function getMyDriveWorkspaceAction(
       isAdmin
         ? Promise.resolve([])
         : prisma.driveFolderPermission.findMany({
-            where: { workspaceId: WORKSPACE_ID, userId: user.id },
+            where: { workspaceId: workspaceId, userId: user.id },
             include: { folder: { select: { path: true } } },
           }),
     ]);
@@ -106,7 +108,7 @@ export async function getMyDriveWorkspaceAction(
           user,
           targetFolderId: f.id,
           targetWorkspaceId: f.workspaceId,
-          userWorkspaceId: WORKSPACE_ID,
+          userWorkspaceId: workspaceId,
           parentMap,
           grants: clientGrants,
           now,
@@ -151,12 +153,12 @@ export async function getMyDriveWorkspaceAction(
 
     // Prevent ID tampering on direct folderId/clientId selection
     if (requestedFolderId) {
-      await assertDriveFolderAccess(user, requestedFolderId, 'VIEW', WORKSPACE_ID);
+      await assertDriveFolderAccess(user, requestedFolderId, 'VIEW', workspaceId);
       const selectedFolder = authorizedFolderMap.get(requestedFolderId);
       if (selectedFolder && !isAdmin) {
-        await touchFolderPermissionAccess(user.id, selectedFolder.effectivePermission, WORKSPACE_ID);
+        await touchFolderPermissionAccess(user.id, selectedFolder.effectivePermission, workspaceId);
         await recordDriveActivityLog({
-          workspaceId: WORKSPACE_ID,
+          workspaceId: workspaceId,
           actorId: user.id,
           action: 'FOLDER_ACCESSED',
           clientId: selectedFolder.clientId,
@@ -186,7 +188,7 @@ export async function getMyDriveWorkspaceAction(
         ? []
         : await prisma.driveDocument.findMany({
             where: {
-              workspaceId: WORKSPACE_ID,
+              workspaceId: workspaceId,
               isArchived: false,
               folderId: { in: scopedFolders },
               ...(q ? { name: { contains: q, mode: 'insensitive' } } : {}),

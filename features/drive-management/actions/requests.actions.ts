@@ -33,14 +33,14 @@ import type {
   EmployeeRequestsPageDataDTO,
 } from '../types';
 
-const WORKSPACE_ID = 'default';
 
 export async function listEmployeeAccessRequestsAction(): Promise<
   ActionResult<EmployeeRequestsPageDataDTO>
 > {
   try {
     const user = await requireAuth();
-    const data = await loadEmployeeRequestsData(user.id, WORKSPACE_ID);
+    const workspaceId = resolveDriveWorkspaceId(user.workspaceId);
+    const data = await loadEmployeeRequestsData(user.id, workspaceId);
     return { ok: true, data };
   } catch (err) {
     return { ok: false, error: getActionErrorMessage(err) };
@@ -52,6 +52,7 @@ export async function submitAccessRequestAction(
 ): Promise<ActionResult<{ requestId: string }>> {
   try {
     const user = await requireAuth();
+    const workspaceId = resolveDriveWorkspaceId(user.workspaceId);
     const parsed = submitAccessRequestSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -74,7 +75,7 @@ export async function submitAccessRequestAction(
       }),
       prisma.driveAccessRequest.findFirst({
         where: {
-          workspaceId: WORKSPACE_ID,
+          workspaceId: workspaceId,
           requesterId: user.id,
           folderId,
           status: 'PENDING',
@@ -83,12 +84,12 @@ export async function submitAccessRequestAction(
       }),
     ]);
 
-    if (!client || client.workspaceId !== WORKSPACE_ID || client.status !== 'ACTIVE') {
+    if (!client || client.workspaceId !== workspaceId || client.status !== 'ACTIVE') {
       return { ok: false, error: 'Selected client is unavailable in this workspace.' };
     }
     if (
       !folder ||
-      folder.workspaceId !== WORKSPACE_ID ||
+      folder.workspaceId !== workspaceId ||
       folder.clientId !== client.id ||
       folder.isArchived
     ) {
@@ -109,7 +110,7 @@ export async function submitAccessRequestAction(
 
     const created = await prisma.driveAccessRequest.create({
       data: {
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         requesterId: user.id,
         clientId: client.id,
         folderId: folder.id,
@@ -123,7 +124,7 @@ export async function submitAccessRequestAction(
 
     await Promise.all([
       recordDriveActivityLog({
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         actorId: user.id,
         action: 'ACCESS_REQUEST_SUBMITTED',
         clientId: client.id,
@@ -156,6 +157,7 @@ export async function cancelAccessRequestAction(
 ): Promise<ActionResult<{ requestId: string }>> {
   try {
     const user = await requireAuth();
+    const workspaceId = resolveDriveWorkspaceId(user.workspaceId);
     const parsed = cancelAccessRequestSchema.safeParse(rawInput);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid request cancellation payload.' };
@@ -166,7 +168,7 @@ export async function cancelAccessRequestAction(
       include: { folder: { select: { path: true } } },
     });
 
-    if (!req || req.workspaceId !== WORKSPACE_ID) {
+    if (!req || req.workspaceId !== workspaceId) {
       return { ok: false, error: 'Access request not found.' };
     }
     if (req.requesterId !== user.id) {
@@ -189,7 +191,7 @@ export async function cancelAccessRequestAction(
 
     await Promise.all([
       recordDriveActivityLog({
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         actorId: user.id,
         action: 'ACCESS_REQUEST_CANCELLED',
         clientId: req.clientId,
@@ -217,7 +219,8 @@ export async function listAdminAccessRequestsAction(
   rawFilters?: unknown
 ): Promise<ActionResult<AdminAccessRequestsDataDTO>> {
   try {
-    await requireDrivePortalPermission('drive.requests.review');
+    const admin = await requireDrivePortalPermission('drive.requests.review');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = adminRequestsFilterSchema.safeParse(rawFilters ?? {});
     if (!parsed.success) {
       return { ok: false, error: 'Invalid request filter parameters.' };
@@ -239,6 +242,7 @@ export async function approveAccessRequestAction(rawInput: unknown): Promise<
 > {
   try {
     const admin = await requireDrivePortalPermission('drive.requests.review');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = approveAccessRequestSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -280,10 +284,10 @@ export async function approveAccessRequestAction(rawInput: unknown): Promise<
           },
         },
       }),
-      getWorkspaceSecurityPolicy(WORKSPACE_ID),
+      getWorkspaceSecurityPolicy(workspaceId),
     ]);
 
-    if (!req || req.workspaceId !== WORKSPACE_ID) {
+    if (!req || req.workspaceId !== workspaceId) {
       return { ok: false, error: 'Access request not found in this workspace.' };
     }
     if (req.status !== 'PENDING') {
@@ -293,8 +297,8 @@ export async function approveAccessRequestAction(rawInput: unknown): Promise<
       return { ok: false, error: 'Requesting employee account is inactive.' };
     }
     if (
-      req.client.workspaceId !== WORKSPACE_ID ||
-      req.folder.workspaceId !== WORKSPACE_ID ||
+      req.client.workspaceId !== workspaceId ||
+      req.folder.workspaceId !== workspaceId ||
       req.folder.clientId !== req.clientId ||
       req.folder.isArchived
     ) {
@@ -338,7 +342,7 @@ export async function approveAccessRequestAction(rawInput: unknown): Promise<
           folderId_userId: { folderId: req.folderId, userId: req.requesterId },
         },
         create: {
-          workspaceId: WORKSPACE_ID,
+          workspaceId: workspaceId,
           clientId: req.clientId,
           folderId: req.folderId,
           userId: req.requesterId,
@@ -376,7 +380,7 @@ export async function approveAccessRequestAction(rawInput: unknown): Promise<
     const syncRes = await syncSinglePermissionWithGoogle({
       permissionId,
       actorId: admin.id,
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
     });
 
     const googleSyncStatus: 'NOT_APPLICABLE' | 'SYNCED' | 'FAILED' = syncRes.skipped
@@ -396,7 +400,7 @@ export async function approveAccessRequestAction(rawInput: unknown): Promise<
 
     await Promise.all([
       recordDriveActivityLog({
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         actorId: admin.id,
         action: 'ACCESS_REQUEST_APPROVED',
         clientId: req.clientId,
@@ -441,6 +445,7 @@ export async function rejectAccessRequestAction(
 ): Promise<ActionResult<{ requestId: string }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.requests.review');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = rejectAccessRequestSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -457,7 +462,7 @@ export async function rejectAccessRequestAction(
       },
     });
 
-    if (!req || req.workspaceId !== WORKSPACE_ID) {
+    if (!req || req.workspaceId !== workspaceId) {
       return { ok: false, error: 'Access request not found.' };
     }
     if (req.status !== 'PENDING') {
@@ -476,7 +481,7 @@ export async function rejectAccessRequestAction(
 
     await Promise.all([
       recordDriveActivityLog({
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         actorId: admin.id,
         action: 'ACCESS_REQUEST_REJECTED',
         clientId: req.clientId,

@@ -1,5 +1,7 @@
 'use server';
 
+import { resolveDriveWorkspaceId } from '../repositories/drive.repository';
+
 import { prisma } from '@/lib/prisma';
 import { getActionErrorMessage } from '@/lib/rbac';
 import type { ActionResult } from '@/types';
@@ -17,7 +19,6 @@ import {
 import type { DriveFolderDTO, DriveStorageStatusDTO } from '../types';
 import { computeUpdatedFolderPath } from '../utils';
 
-const WORKSPACE_ID = 'default';
 
 function mapFolderRow(row: {
   id: string;
@@ -62,7 +63,8 @@ export async function listClientFolderTreeAction(rawInput: unknown): Promise<
   }>
 > {
   try {
-    await requireDrivePortalPermission('drive.clients.manage');
+    const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = listClientFoldersSchema.safeParse(rawInput);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid folder query.' };
@@ -72,14 +74,14 @@ export async function listClientFolderTreeAction(rawInput: unknown): Promise<
       where: { id: parsed.data.clientId },
       select: { id: true, workspaceId: true, rootFolderId: true },
     });
-    if (!client || client.workspaceId !== WORKSPACE_ID) {
+    if (!client || client.workspaceId !== workspaceId) {
       return { ok: false, error: 'Client not found.' };
     }
 
     const rows = await prisma.driveFolder.findMany({
       where: {
         clientId: client.id,
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         ...(parsed.data.includeArchived ? {} : { isArchived: false }),
       },
       include: {
@@ -115,6 +117,7 @@ export async function createDriveFolderAction(
 ): Promise<ActionResult<{ folder: DriveFolderDTO }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = createFolderSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -128,7 +131,7 @@ export async function createDriveFolderAction(
       where: { id: clientId },
       select: { id: true, workspaceId: true, rootFolderId: true, name: true },
     });
-    if (!client || client.workspaceId !== WORKSPACE_ID) {
+    if (!client || client.workspaceId !== workspaceId) {
       return { ok: false, error: 'Client not found.' };
     }
 
@@ -150,7 +153,7 @@ export async function createDriveFolderAction(
     });
     if (
       !parent ||
-      parent.workspaceId !== WORKSPACE_ID ||
+      parent.workspaceId !== workspaceId ||
       parent.clientId !== client.id
     ) {
       return { ok: false, error: 'Invalid parent folder for this client.' };
@@ -170,7 +173,7 @@ export async function createDriveFolderAction(
 
     const folder = await prisma.driveFolder.create({
       data: {
-        workspaceId: WORKSPACE_ID,
+        workspaceId: workspaceId,
         clientId: client.id,
         parentId: parent.id,
         name,
@@ -191,7 +194,7 @@ export async function createDriveFolderAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'FOLDER_CREATED',
       clientId: client.id,
@@ -213,6 +216,7 @@ export async function renameDriveFolderAction(
 ): Promise<ActionResult<{ folders: DriveFolderDTO[] }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = renameFolderSchema.safeParse(rawInput);
     if (!parsed.success) {
       return {
@@ -225,7 +229,7 @@ export async function renameDriveFolderAction(
       where: { id: parsed.data.folderId },
       include: { parent: { select: { path: true } } },
     });
-    if (!folder || folder.workspaceId !== WORKSPACE_ID) {
+    if (!folder || folder.workspaceId !== workspaceId) {
       return { ok: false, error: 'Folder not found.' };
     }
     if (!folder.parentId || !folder.parent) {
@@ -262,7 +266,7 @@ export async function renameDriveFolderAction(
       `;
 
       return tx.driveFolder.findMany({
-        where: { clientId: folder.clientId, workspaceId: WORKSPACE_ID, isArchived: false },
+        where: { clientId: folder.clientId, workspaceId: workspaceId, isArchived: false },
         include: {
           owner: { select: { name: true } },
           _count: {
@@ -277,7 +281,7 @@ export async function renameDriveFolderAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'FOLDER_RENAMED',
       clientId: folder.clientId,
@@ -299,6 +303,7 @@ export async function archiveDriveFolderAction(
 ): Promise<ActionResult<{ folderId: string; isArchived: boolean }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = archiveFolderSchema.safeParse(rawInput);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid folder archive request.' };
@@ -307,7 +312,7 @@ export async function archiveDriveFolderAction(
     const folder = await prisma.driveFolder.findUnique({
       where: { id: parsed.data.folderId },
     });
-    if (!folder || folder.workspaceId !== WORKSPACE_ID) {
+    if (!folder || folder.workspaceId !== workspaceId) {
       return { ok: false, error: 'Folder not found.' };
     }
     if (!folder.parentId) {
@@ -320,7 +325,7 @@ export async function archiveDriveFolderAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'FOLDER_RENAMED',
       clientId: folder.clientId,
@@ -343,6 +348,7 @@ export async function moveDriveFolderAction(
 ): Promise<ActionResult<{ folders: DriveFolderDTO[] }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = moveFolderSchema.safeParse(rawInput);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid folder move parameters.' };
@@ -358,7 +364,7 @@ export async function moveDriveFolderAction(
       prisma.driveFolder.findUnique({ where: { id: targetParentId } }),
     ]);
 
-    if (!folder || folder.workspaceId !== WORKSPACE_ID || !targetParent || targetParent.workspaceId !== WORKSPACE_ID) {
+    if (!folder || folder.workspaceId !== workspaceId || !targetParent || targetParent.workspaceId !== workspaceId) {
       return { ok: false, error: 'Source or target folder not found.' };
     }
     if (!folder.parentId) {
@@ -406,7 +412,7 @@ export async function moveDriveFolderAction(
       `;
 
       return tx.driveFolder.findMany({
-        where: { clientId: folder.clientId, workspaceId: WORKSPACE_ID, isArchived: false },
+        where: { clientId: folder.clientId, workspaceId: workspaceId, isArchived: false },
         include: {
           owner: { select: { name: true } },
           _count: {
@@ -421,7 +427,7 @@ export async function moveDriveFolderAction(
     });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'FOLDER_MOVED',
       clientId: folder.clientId,
@@ -443,6 +449,7 @@ export async function deleteDriveFolderAction(
 ): Promise<ActionResult<{ deletedFolderId: string }>> {
   try {
     const admin = await requireDrivePortalPermission('drive.clients.manage');
+    const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
     const parsed = deleteFolderSchema.safeParse(rawInput);
     if (!parsed.success) {
       return { ok: false, error: 'Invalid folder deletion request.' };
@@ -459,7 +466,7 @@ export async function deleteDriveFolderAction(
         },
       },
     });
-    if (!folder || folder.workspaceId !== WORKSPACE_ID) {
+    if (!folder || folder.workspaceId !== workspaceId) {
       return { ok: false, error: 'Folder not found.' };
     }
     if (!folder.parentId) {
@@ -475,7 +482,7 @@ export async function deleteDriveFolderAction(
     await prisma.driveFolder.delete({ where: { id: folder.id } });
 
     await recordDriveActivityLog({
-      workspaceId: WORKSPACE_ID,
+      workspaceId: workspaceId,
       actorId: admin.id,
       action: 'FOLDER_RENAMED',
       clientId: folder.clientId,

@@ -51,18 +51,75 @@ export function getGoogleDriveIntegrationStatus(
   };
 }
 
+export type AuthoritativeProviderStatus =
+  | 'DISCONNECTED'
+  | 'CONNECTING'
+  | 'CONNECTED'
+  | 'TOKEN_EXPIRED'
+  | 'REAUTH_REQUIRED'
+  | 'ERROR'
+  | 'SYNCING';
+
+/**
+ * Single authoritative provider status normalizer so database token rows alone
+ * never imply a healthy connection.
+ */
+export function resolveAuthoritativeProviderStatus(input: {
+  oauthConfigured: boolean;
+  serviceAccountConfigured: boolean;
+  dbStatus?: string | null;
+  hasRefreshToken?: boolean;
+  tokenExpiresAt?: Date | null;
+  lastError?: string | null;
+  now?: Date;
+}): AuthoritativeProviderStatus {
+  if (!input.oauthConfigured && !input.serviceAccountConfigured && !input.hasRefreshToken) {
+    return 'DISCONNECTED';
+  }
+
+  const status = (input.dbStatus ?? '').toUpperCase();
+  if (status === 'SYNCING') return 'SYNCING';
+  if (status === 'CONNECTING') return 'CONNECTING';
+  if (status === 'SYNC_FAILED' || status === 'ERROR') return 'ERROR';
+  if (status === 'REAUTH_REQUIRED') return 'REAUTH_REQUIRED';
+  if (status === 'TOKEN_EXPIRED') return 'TOKEN_EXPIRED';
+
+  if (status === 'CONNECTED') {
+    if (!input.hasRefreshToken && !input.serviceAccountConfigured) {
+      return 'REAUTH_REQUIRED';
+    }
+    if (
+      input.hasRefreshToken &&
+      input.tokenExpiresAt &&
+      input.tokenExpiresAt.getTime() <= (input.now ?? new Date()).getTime()
+    ) {
+      return 'TOKEN_EXPIRED';
+    }
+    if (input.lastError && /invalid_grant|revoked/i.test(input.lastError)) {
+      return 'REAUTH_REQUIRED';
+    }
+    return 'CONNECTED';
+  }
+
+  return 'DISCONNECTED';
+}
+
 /**
  * Full database + server-env resolver for Shared Drives dashboard and connection health monitoring.
  * Strictly returns public connection metadata — NEVER exposes tokens, secrets, or private keys.
  */
 export async function resolveWorkspaceGoogleConnectionDetails(
-  workspaceId = 'default',
+  workspaceId: string,
   env: Record<string, string | undefined> = process.env
 ): Promise<GoogleConnectionDetailsDTO> {
+  const resolvedWorkspaceId = workspaceId?.trim();
+  if (!resolvedWorkspaceId) {
+    throw new Error('Workspace context is required to inspect Google Drive connection status.');
+  }
   const envCfg = inspectGoogleDriveEnvConfig(env);
   const [integration, sharedDrivesCount] = await Promise.all([
     prisma.driveGoogleIntegration.findUnique({
-      where: { workspaceId },
+      where: { workspaceId: resolvedWorkspaceId },
       select: {
         authMethod: true,
         status: true,
@@ -76,7 +133,7 @@ export async function resolveWorkspaceGoogleConnectionDetails(
       },
     }),
     prisma.driveSharedDrive.count({
-      where: { workspaceId, syncStatus: 'CONNECTED' },
+      where: { workspaceId: resolvedWorkspaceId, syncStatus: 'CONNECTED' },
     }),
   ]);
 
