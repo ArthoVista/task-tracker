@@ -70,6 +70,80 @@ export function inspectGoogleDriveEnvConfig(
   };
 }
 
+export interface ParsedOAuthCallbackParams {
+  ok: true;
+  code: string;
+  state: string;
+}
+
+export interface ParsedOAuthCallbackError {
+  ok: false;
+  errorType: 'OAUTH_ERROR' | 'MISSING_BOTH' | 'MISSING_CODE' | 'MISSING_STATE';
+  message: string;
+}
+
+/**
+ * Safely parses OAuth 2.0 callback query parameters without ever returning or logging
+ * raw credentials. Checks `nextUrl.searchParams` first and falls back to `requestUrl`
+ * to handle proxy/rewrite edge cases.
+ */
+export function parseGoogleOAuthCallbackParams(
+  primaryParams: URLSearchParams,
+  requestUrl?: string
+): ParsedOAuthCallbackParams | ParsedOAuthCallbackError {
+  let fallbackParams: URLSearchParams | null = null;
+  if (requestUrl) {
+    try {
+      fallbackParams = new URL(requestUrl).searchParams;
+    } catch {
+      fallbackParams = null;
+    }
+  }
+
+  const getParam = (key: string): string => {
+    const primary = primaryParams.get(key)?.trim();
+    if (primary) return primary;
+    return fallbackParams?.get(key)?.trim() ?? '';
+  };
+
+  const oauthError = getParam('error');
+  if (oauthError) {
+    return {
+      ok: false,
+      errorType: 'OAUTH_ERROR',
+      message: `Google authorization was declined (${oauthError}).`,
+    };
+  }
+
+  const code = getParam('code');
+  const state = getParam('state');
+
+  if (!code && !state) {
+    return {
+      ok: false,
+      errorType: 'MISSING_BOTH',
+      message:
+        'Missing OAuth authorization code and state parameter. Start the flow using the Connect Google Drive button instead of opening the callback URL directly.',
+    };
+  }
+  if (!code) {
+    return {
+      ok: false,
+      errorType: 'MISSING_CODE',
+      message: 'Missing OAuth authorization code parameter from Google redirect.',
+    };
+  }
+  if (!state) {
+    return {
+      ok: false,
+      errorType: 'MISSING_STATE',
+      message: 'Missing OAuth state parameter from Google redirect.',
+    };
+  }
+
+  return { ok: true, code, state };
+}
+
 export function buildGoogleOAuthAuthorizeUrl(input: {
   clientId: string;
   redirectUri: string;

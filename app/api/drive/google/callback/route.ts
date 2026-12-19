@@ -7,6 +7,7 @@ import {
   exchangeOAuthCodeForTokens,
   fetchGoogleAboutUser,
   inspectGoogleDriveEnvConfig,
+  parseGoogleOAuthCallbackParams,
 } from '@/features/drive-management/lib/google-drive/auth';
 import { redactGoogleCredentials } from '@/features/drive-management/lib/google-drive/errors';
 import {
@@ -27,22 +28,18 @@ export async function GET(request: NextRequest) {
   try {
     const admin = await requireAdmin();
     const workspaceId = resolveDriveWorkspaceId(admin.workspaceId);
-    const { searchParams } = request.nextUrl;
-    const oauthError = searchParams.get('error');
-    const code = searchParams.get('code') ?? '';
-    const state = searchParams.get('state') ?? '';
+    const parsedParams = parseGoogleOAuthCallbackParams(
+      request.nextUrl.searchParams,
+      request.url
+    );
 
-    if (oauthError) {
+    if (!parsedParams.ok) {
       return redirectWithStatus(request, {
-        googleAuthError: `Google authorization was declined (${oauthError}).`,
+        googleAuthError: parsedParams.message,
       });
     }
 
-    if (!code || !state) {
-      return redirectWithStatus(request, {
-        googleAuthError: 'Missing OAuth authorization code or state parameter.',
-      });
-    }
+    const { code, state } = parsedParams;
 
     const envCfg = inspectGoogleDriveEnvConfig();
     if (
