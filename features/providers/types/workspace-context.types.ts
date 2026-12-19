@@ -153,6 +153,8 @@ export interface WorkspaceNotificationsSlice {
   archiveNotification: (id: string) => Promise<boolean>;
   restoreNotification: (id: string) => Promise<boolean>;
   archiveAllReadNotifications: () => Promise<boolean>;
+  deleteNotification: (id: string) => Promise<boolean>;
+  deleteReadNotifications: () => Promise<boolean>;
   syncNotificationUnreadCount: (count: number) => void;
 }
 

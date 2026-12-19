@@ -4,6 +4,8 @@ import { useCallback, useMemo, useState } from 'react';
 import {
   archiveAllReadNotificationsAction,
   archiveNotificationAction,
+  deleteNotificationAction,
+  deleteReadNotificationsAction,
   markNotificationUnreadAction,
   restoreNotificationAction,
 } from '@/features/notifications/actions';
@@ -277,6 +279,64 @@ export function useWorkspaceNotifications(params: {
     return true;
   }, [notificationsRef, pushToast, notifyLocalMutation]);
 
+  const deleteNotification = useCallback(
+    async (id: string): Promise<boolean> => {
+      const prevList = notificationsRef.current;
+      const prevUnread = unreadCountRef.current;
+      const target = prevList.find((n) => n.id === id);
+
+      setNotifications((prev) => prev.filter((n) => n.id !== id));
+      if (target && !target.read) {
+        setUnreadNotificationCount((c) => Math.max(0, c - 1));
+      }
+
+      const res = await deleteNotificationAction(id);
+      if (!res.ok) {
+        setNotifications(prevList);
+        setUnreadNotificationCount(prevUnread);
+        pushToast({
+          title: 'Failed to delete notification',
+          description: res.error,
+          variant: 'danger',
+        });
+        return false;
+      }
+
+      setUnreadNotificationCount(res.data.unreadCount);
+      notifyLocalMutation({
+        operation: 'DELETE',
+        notificationIds: [id],
+        unreadCount: res.data.unreadCount,
+      });
+      return true;
+    },
+    [notificationsRef, unreadCountRef, pushToast, notifyLocalMutation]
+  );
+
+  const deleteReadNotifications = useCallback(async (): Promise<boolean> => {
+    const prevList = notificationsRef.current;
+    setNotifications((prev) => prev.filter((n) => !n.read));
+
+    const res = await deleteReadNotificationsAction();
+    if (!res.ok) {
+      setNotifications(prevList);
+      pushToast({
+        title: 'Failed to delete read notifications',
+        description: res.error,
+        variant: 'danger',
+      });
+      return false;
+    }
+
+    setUnreadNotificationCount(res.data.unreadCount);
+    notifyLocalMutation({
+      operation: 'DELETE_READ',
+      unreadCount: res.data.unreadCount,
+    });
+    pushToast({ title: 'Read notifications deleted', variant: 'default' });
+    return true;
+  }, [notificationsRef, pushToast, notifyLocalMutation]);
+
   return {
     notifications,
     setNotifications,
@@ -288,6 +348,8 @@ export function useWorkspaceNotifications(params: {
     archiveNotification,
     restoreNotification,
     archiveAllReadNotifications,
+    deleteNotification,
+    deleteReadNotifications,
     syncNotificationUnreadCount,
   };
 }

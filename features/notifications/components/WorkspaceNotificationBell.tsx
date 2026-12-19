@@ -19,7 +19,9 @@ export function WorkspaceNotificationBell({
     notifications,
     unreadNotificationCount,
     markNotificationRead,
+    markNotificationUnread,
     markAllNotificationsRead,
+    deleteNotification,
     openTaskDrawer,
   } = useWorkspace();
 
@@ -41,9 +43,23 @@ export function WorkspaceNotificationBell({
     [markNotificationRead]
   );
 
+  const handleMarkUnread = useCallback(
+    async (id: string) => {
+      await markNotificationUnread(id);
+    },
+    [markNotificationUnread]
+  );
+
   const handleMarkAllRead = useCallback(async () => {
     await markAllNotificationsRead();
   }, [markAllNotificationsRead]);
+
+  const handleDelete = useCallback(
+    async (id: string) => {
+      await deleteNotification(id);
+    },
+    [deleteNotification]
+  );
 
   const displayNotifications: BellNotificationItem[] = notifications;
 
@@ -55,7 +71,9 @@ export function WorkspaceNotificationBell({
       error={error ?? snapshot.lastError}
       connectionState={snapshot.connectionState}
       onMarkRead={handleMarkRead}
+      onMarkUnread={handleMarkUnread}
       onMarkAllRead={handleMarkAllRead}
+      onDelete={handleDelete}
       onRefresh={handleRefresh}
       onOpenTask={enableTaskDrawer ? openTaskDrawer : undefined}
       buttonClassName={buttonClassName}

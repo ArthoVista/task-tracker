@@ -5,6 +5,8 @@ import test from 'node:test';
 import {
   archiveAllReadNotificationsAction,
   archiveNotificationAction,
+  deleteNotificationAction,
+  deleteReadNotificationsAction,
   getNotificationFeedAction,
   getUnreadNotificationCountAction,
   getUnreadNotificationSummaryAction,
@@ -24,6 +26,8 @@ import {
 import {
   archiveAllReadNotificationsService,
   archiveNotificationService,
+  deleteNotificationService,
+  deleteReadNotificationsService,
   getNotificationFeedService,
   markAllNotificationsReadService,
   markNotificationReadService,
@@ -196,17 +200,18 @@ function createInMemoryStore(seed: InMemoryNotificationRow[]) {
     workspaceId: string;
     userId: string;
     notificationId: string;
-    operation: 'MARK_READ' | 'MARK_UNREAD' | 'ARCHIVE' | 'RESTORE';
+    operation: 'MARK_READ' | 'MARK_UNREAD' | 'ARCHIVE' | 'RESTORE' | 'DELETE';
   }) => {
-    const target = rows.find(
+    const idx = rows.findIndex(
       (r) =>
         r.id === params.notificationId &&
         r.userId === params.userId &&
         r.workspaceId === params.workspaceId
     );
-    if (!target) {
+    if (idx < 0) {
       return { found: false as const };
     }
+    const target = rows[idx]!;
 
     let updated = false;
     const now = new Date();
@@ -223,6 +228,9 @@ function createInMemoryStore(seed: InMemoryNotificationRow[]) {
       updated = true;
     } else if (params.operation === 'RESTORE' && target.archivedAt !== null) {
       target.archivedAt = null;
+      updated = true;
+    } else if (params.operation === 'DELETE') {
+      rows.splice(idx, 1);
       updated = true;
     }
 
@@ -268,6 +276,23 @@ function createInMemoryStore(seed: InMemoryNotificationRow[]) {
     return { count, summary: computeUnreadSummary(workspaceId, userId) };
   };
 
+  const deleteReadFn = async (workspaceId: string, userId: string) => {
+    let count = 0;
+    for (let i = rows.length - 1; i >= 0; i -= 1) {
+      const row = rows[i]!;
+      if (
+        row.workspaceId === workspaceId &&
+        row.userId === userId &&
+        row.read &&
+        row.archivedAt === null
+      ) {
+        rows.splice(i, 1);
+        count += 1;
+      }
+    }
+    return { count, summary: computeUnreadSummary(workspaceId, userId) };
+  };
+
   const aggregateUnreadFn = async (workspaceId: string, userId: string) =>
     computeUnreadSummary(workspaceId, userId);
 
@@ -278,6 +303,7 @@ function createInMemoryStore(seed: InMemoryNotificationRow[]) {
       mutateOwnedFn,
       markAllReadFn,
       archiveAllReadFn,
+      deleteReadFn,
       aggregateUnreadFn,
     },
   };
@@ -736,6 +762,8 @@ test('Invalid inputs, malformed cursors, and unauthenticated requests are reject
     archiveNotificationAction('n-1'),
     restoreNotificationAction('n-1'),
     archiveAllReadNotificationsAction(),
+    deleteNotificationAction('n-1'),
+    deleteReadNotificationsAction(),
   ]);
   for (const res of results) {
     assert.equal(res.ok, false);
@@ -768,6 +796,8 @@ test('Existing dashboard consumers preserve links, accurate unread count wiring,
   assert.ok(providerSrc.includes('archiveNotificationAction'));
   assert.ok(providerSrc.includes('restoreNotificationAction'));
   assert.ok(providerSrc.includes('archiveAllReadNotificationsAction'));
+  assert.ok(providerSrc.includes('deleteNotificationAction'));
+  assert.ok(providerSrc.includes('deleteReadNotificationsAction'));
 
   const headerSrc = fs.readFileSync(
     path.join(REPO_ROOT, 'components/layout/Header.tsx'),
@@ -804,4 +834,38 @@ test('Existing dashboard consumers preserve links, accurate unread count wiring,
   );
   assert.ok(finCron.includes("status: 'PAUSED'"));
   assert.ok(anaCron.includes("status: 'PAUSED'"));
+});
+
+test('Delete single notification and delete read notifications enforce isolation and update unread counts', async () => {
+  const { rows, deps } = createInMemoryStore(makeSeedRows());
+  const userA = { id: 'user-a', workspaceId: 'ws-a' };
+
+  // User A cannot delete User B or Workspace B notifications
+  await assert.rejects(
+    () => deleteNotificationService(userA, 'n-user-b', deps),
+    /Notification not found/
+  );
+  await assert.rejects(
+    () => deleteNotificationService(userA, 'n-ws-b', deps),
+    /Notification not found/
+  );
+
+  // Deleting an unread notification decrements unreadCount (3 -> 2) and removes only that row
+  const delUnread = await deleteNotificationService(userA, 'n-1', deps);
+  assert.equal(delUnread.updated, true);
+  assert.equal(delUnread.unreadCount, 2);
+  assert.equal(delUnread.byCategory.TASKS, 0);
+  assert.equal(rows.some((r) => r.id === 'n-1'), false);
+
+  // Deleting active read notifications removes n-3 and n-5 while preserving unread, archived, and other users
+  const delRead = await deleteReadNotificationsService(userA, deps);
+  assert.equal(delRead.count, 2);
+  assert.equal(delRead.unreadCount, 2);
+  assert.equal(rows.some((r) => r.id === 'n-3'), false);
+  assert.equal(rows.some((r) => r.id === 'n-5'), false);
+  assert.equal(rows.some((r) => r.id === 'n-2'), true);
+  assert.equal(rows.some((r) => r.id === 'n-4'), true);
+  assert.equal(rows.some((r) => r.id === 'n-archived-unread'), true);
+  assert.equal(rows.some((r) => r.id === 'n-user-b'), true);
+  assert.equal(rows.some((r) => r.id === 'n-ws-b'), true);
 });

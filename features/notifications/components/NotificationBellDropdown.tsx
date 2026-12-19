@@ -2,15 +2,17 @@
 
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { usePathname, useRouter } from 'next/navigation';
 import {
   Bell,
   Check,
   CheckCheck,
+  Eye,
   Loader2,
   RefreshCw,
   RotateCcw,
   Settings,
+  Trash2,
   WifiOff,
 } from 'lucide-react';
 import type { NotificationCategoryKey, NotificationSeverityKey } from '@/types';
@@ -26,6 +28,7 @@ import {
   getNotificationSeverityBadgeClass,
   NotificationCategoryIcon,
 } from './NotificationCategoryVisuals';
+import { NotificationDetailModal } from './NotificationDetailModal';
 
 export interface BellNotificationItem {
   id: string;
@@ -48,7 +51,9 @@ export interface NotificationBellDropdownProps {
   error?: string | null;
   connectionState?: NotificationSyncConnectionState;
   onMarkRead: (id: string) => void | Promise<unknown>;
+  onMarkUnread?: (id: string) => void | Promise<unknown>;
   onMarkAllRead: () => void | Promise<unknown>;
+  onDelete?: (id: string) => void | Promise<unknown>;
   onRefresh?: () => void | Promise<unknown>;
   onOpenTask?: (taskId: string) => void;
   onOpenChange?: (open: boolean) => void;
@@ -62,14 +67,20 @@ export function NotificationBellDropdown({
   error = null,
   connectionState = 'idle',
   onMarkRead,
+  onMarkUnread,
   onMarkAllRead,
+  onDelete,
   onRefresh,
   onOpenTask,
   onOpenChange,
   buttonClassName,
 }: NotificationBellDropdownProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const [viewingNotification, setViewingNotification] =
+    useState<BellNotificationItem | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const scrollListRef = useRef<HTMLDivElement>(null);
   const prevScrollMetaRef = useRef<{ topId: string | null; scrollHeight: number }>({
@@ -128,6 +139,30 @@ export function NotificationBellDropdown({
   }, []);
 
   const badgeText = formatNotificationUnreadBadge(unreadCount);
+
+  const activeViewingNotification = viewingNotification
+    ? (notifications.find((n) => n.id === viewingNotification.id) ??
+      viewingNotification)
+    : null;
+
+  const handleViewNotification = (n: BellNotificationItem) => {
+    if (!n.read) {
+      void onMarkRead(n.id);
+    }
+    setOpen(false);
+    setViewingNotification(n);
+  };
+
+  const handleDeleteNotification = async (id: string) => {
+    if (!onDelete || deletingId === id) return;
+    setDeletingId(id);
+    try {
+      await onDelete(id);
+      setViewingNotification((cur) => (cur?.id === id ? null : cur));
+    } finally {
+      setDeletingId((cur) => (cur === id ? null : cur));
+    }
+  };
 
   return (
     <div className="relative" ref={containerRef}>
@@ -271,9 +306,15 @@ export function NotificationBellDropdown({
                       if (n.targetType === 'task' && n.targetId && onOpenTask) {
                         onOpenTask(n.targetId);
                       } else {
-                        router.push(
-                          getSafeNotificationHref(n.link, '/dashboard/notifications')
+                        const targetHref = getSafeNotificationHref(
+                          n.link,
+                          '/dashboard/notifications'
                         );
+                        if (targetHref === pathname) {
+                          setViewingNotification(n);
+                        } else {
+                          router.push(targetHref);
+                        }
                       }
                     }}
                     className="min-w-0 flex-1 text-left"
@@ -310,11 +351,26 @@ export function NotificationBellDropdown({
                       )}
                     </div>
                   </button>
-                  <div className="mt-1 flex shrink-0 items-center gap-1">
+                  <div className="mt-1 flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleViewNotification(n);
+                      }}
+                      title="View notification"
+                      aria-label="View notification"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-indigo-50 hover:text-[#635BDB]"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                    </button>
                     {!n.read && (
                       <button
                         type="button"
-                        onClick={() => void onMarkRead(n.id)}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void onMarkRead(n.id);
+                        }}
                         title="Mark as read"
                         aria-label="Mark as read"
                         className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-indigo-50 hover:text-[#635BDB]"
@@ -322,9 +378,28 @@ export function NotificationBellDropdown({
                         <Check className="h-3.5 w-3.5" />
                       </button>
                     )}
+                    {onDelete && (
+                      <button
+                        type="button"
+                        disabled={deletingId === n.id}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleDeleteNotification(n.id);
+                        }}
+                        title="Delete notification"
+                        aria-label="Delete notification"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-slate-400 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                      >
+                        {deletingId === n.id ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Trash2 className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
                     <span
                       className={cn(
-                        'h-2 w-2 rounded-full',
+                        'ml-0.5 h-2 w-2 rounded-full',
                         n.read ? 'bg-slate-200' : 'bg-[#635BDB]'
                       )}
                     />
@@ -354,6 +429,20 @@ export function NotificationBellDropdown({
           </div>
         </div>
       )}
+
+      <NotificationDetailModal
+        notification={activeViewingNotification}
+        open={Boolean(activeViewingNotification)}
+        onClose={() => setViewingNotification(null)}
+        onMarkRead={onMarkRead}
+        onMarkUnread={onMarkUnread}
+        onDelete={onDelete ? handleDeleteNotification : undefined}
+        onOpenTask={onOpenTask}
+        busy={
+          Boolean(activeViewingNotification) &&
+          deletingId === activeViewingNotification?.id
+        }
+      />
     </div>
   );
 }

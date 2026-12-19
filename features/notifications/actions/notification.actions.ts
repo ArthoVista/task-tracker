@@ -21,6 +21,8 @@ import {
   NotificationDispatcherService,
   archiveAllReadNotificationsService,
   archiveNotificationService,
+  deleteNotificationService,
+  deleteReadNotificationsService,
   getNotificationFeedService,
   getUnreadNotificationCountService,
   getUnreadNotificationSummaryService,
@@ -264,6 +266,43 @@ export async function archiveAllReadNotificationsAction(): Promise<
     return {
       ok: false,
       error: getActionErrorMessage(err, 'Failed to archive read notifications.'),
+    };
+  }
+}
+
+export async function deleteNotificationAction(
+  notificationId: string
+): Promise<ActionResult<NotificationMutationResult>> {
+  try {
+    const user = await requireAuth();
+    const parsedId = notificationIdSchema.safeParse(notificationId);
+    if (!parsedId.success) {
+      return {
+        ok: false,
+        error: parsedId.error.issues[0]?.message ?? 'Invalid notification ID.',
+      };
+    }
+    const data = await deleteNotificationService(user, parsedId.data);
+    return { ok: true, data };
+  } catch (err) {
+    return {
+      ok: false,
+      error: getActionErrorMessage(err, 'Failed to delete notification.'),
+    };
+  }
+}
+
+export async function deleteReadNotificationsAction(): Promise<
+  ActionResult<NotificationMutationResult>
+> {
+  try {
+    const user = await requireAuth();
+    const data = await deleteReadNotificationsService(user);
+    return { ok: true, data };
+  } catch (err) {
+    return {
+      ok: false,
+      error: getActionErrorMessage(err, 'Failed to delete read notifications.'),
     };
   }
 }

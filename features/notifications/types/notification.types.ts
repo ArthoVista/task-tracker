@@ -320,7 +320,8 @@ export type OwnedNotificationMutationOperation =
   | 'MARK_READ'
   | 'MARK_UNREAD'
   | 'ARCHIVE'
-  | 'RESTORE';
+  | 'RESTORE'
+  | 'DELETE';
 
 export interface NotificationDeltaQueryInput {
   sinceCursor?: string;
@@ -360,6 +361,8 @@ export type NotificationBroadcastOperation =
   | 'ARCHIVE'
   | 'RESTORE'
   | 'ARCHIVE_ALL_READ'
+  | 'DELETE'
+  | 'DELETE_READ'
   | 'DELTA';
 
 export interface NotificationBroadcastMessage {

@@ -752,6 +752,15 @@ export async function executeOwnedNotificationMutation(params: {
         data: { archivedAt: null },
       });
       updatedCount = res.count;
+    } else if (params.operation === 'DELETE') {
+      const res = await tx.notification.deleteMany({
+        where: {
+          id: existing.id,
+          userId: params.userId,
+          workspaceId: params.workspaceId,
+        },
+      });
+      updatedCount = res.count;
     }
 
     const summary = await aggregateUserUnreadCountsByCategory(
@@ -807,6 +816,28 @@ export async function archiveAllReadUserNotificationsTx(
       },
       data: {
         archivedAt: new Date(),
+      },
+    });
+    const summary = await aggregateUserUnreadCountsByCategory(
+      tx,
+      workspaceId,
+      userId
+    );
+    return { count: res.count, summary };
+  });
+}
+
+export async function deleteReadUserNotificationsTx(
+  workspaceId: string,
+  userId: string
+): Promise<{ count: number; summary: UnreadCountSummary }> {
+  return prisma.$transaction(async (tx) => {
+    const res = await tx.notification.deleteMany({
+      where: {
+        userId,
+        workspaceId,
+        read: true,
+        archivedAt: null,
       },
     });
     const summary = await aggregateUserUnreadCountsByCategory(

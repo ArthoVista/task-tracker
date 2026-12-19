@@ -513,13 +513,22 @@ export class NotificationRealtimeEngine {
         return item;
       })
       .filter((item) => {
-        if (parsed.operation === 'ARCHIVE' && idSet.has(item.id)) {
-          return false;
-        }
-        if (parsed.operation === 'ARCHIVE_ALL_READ' && item.read) {
-          return false;
-        }
-        return true;
+      if (
+        parsed.operation === 'ARCHIVE' &&
+        idSet.has(item.id)
+      ) {
+        return false;
+      }
+      if (parsed.operation === 'ARCHIVE_ALL_READ' && item.read) {
+        return false;
+      }
+      if (parsed.operation === 'DELETE' && idSet.has(item.id)) {
+        return false;
+      }
+      if (parsed.operation === 'DELETE_READ' && item.read) {
+        return false;
+      }
+      return true;
       });
 
     this.setState({
@@ -558,6 +567,12 @@ export class NotificationRealtimeEngine {
           return false;
         }
         if (params.operation === 'ARCHIVE_ALL_READ' && item.read) {
+          return false;
+        }
+        if (params.operation === 'DELETE' && idSet.has(item.id)) {
+          return false;
+        }
+        if (params.operation === 'DELETE_READ' && item.read) {
           return false;
         }
         return true;

@@ -3,6 +3,7 @@ import { AuthError, type AuthUser } from '@/lib/rbac';
 import { decodeNotificationCursor } from '../utils';
 import {
   archiveAllReadUserNotificationsTx,
+  deleteReadUserNotificationsTx,
   executeOwnedNotificationMutation,
   fetchNotificationDeltaRecords,
   fetchNotificationFeedPageRecords,
@@ -50,6 +51,10 @@ export interface NotificationFeedDeps {
     userId: string
   ) => Promise<{ count: number; summary: UnreadCountSummary }>;
   archiveAllReadFn?: (
+    workspaceId: string,
+    userId: string
+  ) => Promise<{ count: number; summary: UnreadCountSummary }>;
+  deleteReadFn?: (
     workspaceId: string,
     userId: string
   ) => Promise<{ count: number; summary: UnreadCountSummary }>;
@@ -318,6 +323,40 @@ export async function archiveAllReadNotificationsService(
     'notifications:archiveAllRead',
     async () => {
       const fn = deps.archiveAllReadFn ?? archiveAllReadUserNotificationsTx;
+      const { count, summary } = await fn(user.workspaceId, user.id);
+      return {
+        updated: count > 0,
+        count,
+        unreadCount: summary.unreadCount,
+        byCategory: summary.byCategory,
+      };
+    },
+    'action'
+  );
+}
+
+export async function deleteNotificationService(
+  user: Pick<AuthUser, 'id' | 'workspaceId'>,
+  notificationId: string,
+  deps: NotificationFeedDeps = {}
+): Promise<NotificationMutationResult> {
+  return runSingleOwnedNotificationMutation(
+    user,
+    notificationId,
+    'DELETE',
+    'notifications:delete',
+    deps
+  );
+}
+
+export async function deleteReadNotificationsService(
+  user: Pick<AuthUser, 'id' | 'workspaceId'>,
+  deps: NotificationFeedDeps = {}
+): Promise<NotificationMutationResult> {
+  return measurePerf(
+    'notifications:deleteRead',
+    async () => {
+      const fn = deps.deleteReadFn ?? deleteReadUserNotificationsTx;
       const { count, summary } = await fn(user.workspaceId, user.id);
       return {
         updated: count > 0,

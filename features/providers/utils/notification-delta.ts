@@ -112,7 +112,9 @@ export function applyNotificationBroadcastToState(
     op !== 'MARK_READ' &&
     op !== 'MARK_UNREAD' &&
     op !== 'ARCHIVE' &&
-    op !== 'ARCHIVE_ALL_READ'
+    op !== 'ARCHIVE_ALL_READ' &&
+    op !== 'DELETE' &&
+    op !== 'DELETE_READ'
   ) {
     return prev;
   }
@@ -122,11 +124,11 @@ export function applyNotificationBroadcastToState(
   const next: NotificationItem[] = [];
 
   for (const n of prev) {
-    if (op === 'ARCHIVE' && idSet.has(n.id)) {
+    if ((op === 'ARCHIVE' || op === 'DELETE') && idSet.has(n.id)) {
       changed = true;
       continue;
     }
-    if (op === 'ARCHIVE_ALL_READ' && n.read) {
+    if ((op === 'ARCHIVE_ALL_READ' || op === 'DELETE_READ') && n.read) {
       changed = true;
       continue;
     }

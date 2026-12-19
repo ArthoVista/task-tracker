@@ -363,6 +363,23 @@ test('Notification Bell, Notification Centre, Preferences UI, and multi-portal h
   assert.ok(dropdownSrc.includes("e.key === 'Escape'"));
   assert.ok(dropdownSrc.includes('fixed inset-x-3 top-14'));
   assert.ok(dropdownSrc.includes('sm:absolute'));
+  assert.ok(dropdownSrc.includes('View notification'));
+  assert.ok(dropdownSrc.includes('Delete notification'));
+  assert.ok(dropdownSrc.includes('NotificationDetailModal'));
+
+  const detailModalSrc = read(
+    'features/notifications/components/NotificationDetailModal.tsx'
+  );
+  assert.ok(detailModalSrc.includes('Notification Details'));
+  assert.ok(detailModalSrc.includes('whitespace-pre-wrap'));
+
+  const notifClientSrc = read(
+    'features/notifications/components/NotificationsClient.tsx'
+  );
+  assert.ok(notifClientSrc.includes('Delete Read'));
+  assert.ok(notifClientSrc.includes('View notification'));
+  assert.ok(notifClientSrc.includes('Delete notification'));
+  assert.ok(notifClientSrc.includes('NotificationDetailModal'));
 
   // Main Header, HR, Finance, Analytics, and Drive portals integrate shared notification bells
   const headerSrc = read('components/layout/Header.tsx');

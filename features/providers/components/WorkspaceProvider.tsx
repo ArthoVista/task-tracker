@@ -350,6 +350,8 @@ export function WorkspaceProvider({
       archiveNotification: notifState.archiveNotification,
       restoreNotification: notifState.restoreNotification,
       archiveAllReadNotifications: notifState.archiveAllReadNotifications,
+      deleteNotification: notifState.deleteNotification,
+      deleteReadNotifications: notifState.deleteReadNotifications,
       syncNotificationUnreadCount: notifState.syncNotificationUnreadCount,
     }),
     [
@@ -361,6 +363,8 @@ export function WorkspaceProvider({
       notifState.archiveNotification,
       notifState.restoreNotification,
       notifState.archiveAllReadNotifications,
+      notifState.deleteNotification,
+      notifState.deleteReadNotifications,
       notifState.syncNotificationUnreadCount,
     ]
   );

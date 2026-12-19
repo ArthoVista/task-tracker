@@ -2,9 +2,11 @@
 
 import React, { useCallback, useState } from 'react';
 import {
+  deleteNotificationAction,
   getNotificationFeedAction,
   markAllNotificationsReadAction,
   markNotificationReadAction,
+  markNotificationUnreadAction,
 } from '../actions';
 import { useNotificationRealtimeSync } from '../hooks/useNotificationRealtimeSync';
 import { NotificationBellDropdown } from './NotificationBellDropdown';
@@ -126,6 +128,66 @@ export function PortalNotificationBell({
     });
   }, [displayItems, notifyLocalMutation]);
 
+  const handleMarkUnread = useCallback(
+    async (id: string) => {
+      const prevItems = displayItems;
+      const target = displayItems.find((item) => item.id === id);
+      const nextUnread =
+        target && target.read
+          ? snapshot.unreadCount + 1
+          : snapshot.unreadCount;
+
+      if (target && target.read) {
+        setManualItems((cur) =>
+          cur.map((item) =>
+            item.id === id ? { ...item, read: false, readAt: null } : item
+          )
+        );
+      }
+
+      const res = await markNotificationUnreadAction(id);
+      if (!res.ok) {
+        setManualItems(prevItems);
+        setError(res.error);
+        return;
+      }
+
+      notifyLocalMutation({
+        operation: 'MARK_UNREAD',
+        notificationIds: [id],
+        unreadCount: res.data.unreadCount ?? nextUnread,
+      });
+    },
+    [displayItems, snapshot.unreadCount, notifyLocalMutation]
+  );
+
+  const handleDelete = useCallback(
+    async (id: string) => {
+      const prevItems = displayItems;
+      const target = displayItems.find((item) => item.id === id);
+      const nextUnread =
+        target && !target.read
+          ? Math.max(0, snapshot.unreadCount - 1)
+          : snapshot.unreadCount;
+
+      setManualItems((cur) => cur.filter((item) => item.id !== id));
+
+      const res = await deleteNotificationAction(id);
+      if (!res.ok) {
+        setManualItems(prevItems);
+        setError(res.error);
+        return;
+      }
+
+      notifyLocalMutation({
+        operation: 'DELETE',
+        notificationIds: [id],
+        unreadCount: res.data.unreadCount ?? nextUnread,
+      });
+    },
+    [displayItems, snapshot.unreadCount, notifyLocalMutation]
+  );
+
   return (
     <NotificationBellDropdown
       notifications={displayItems}
@@ -134,7 +196,9 @@ export function PortalNotificationBell({
       error={error ?? snapshot.lastError}
       connectionState={snapshot.connectionState}
       onMarkRead={handleMarkRead}
+      onMarkUnread={handleMarkUnread}
       onMarkAllRead={handleMarkAllRead}
+      onDelete={handleDelete}
       onRefresh={loadRecent}
       onOpenChange={handleOpenChange}
       buttonClassName={buttonClassName}

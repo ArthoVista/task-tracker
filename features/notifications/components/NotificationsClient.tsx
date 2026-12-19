@@ -9,6 +9,7 @@ import {
   Bell,
   CheckCheck,
   ExternalLink,
+  Eye,
   Loader2,
   Mail,
   MailOpen,
@@ -17,6 +18,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
+  Trash2,
   WifiOff,
 } from 'lucide-react';
 import { useWorkspace } from '@/features/providers';
@@ -46,6 +48,7 @@ import {
   getNotificationSeverityBadgeClass,
   NotificationCategoryIcon,
 } from './NotificationCategoryVisuals';
+import { NotificationDetailModal } from './NotificationDetailModal';
 
 const PAGE_LIMIT = 20;
 
@@ -101,6 +104,8 @@ export function NotificationsClient() {
     archiveNotification,
     restoreNotification,
     archiveAllReadNotifications,
+    deleteNotification,
+    deleteReadNotifications,
     syncNotificationUnreadCount,
     openTaskDrawer,
   } = useWorkspace();
@@ -144,6 +149,9 @@ export function NotificationsClient() {
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [archiveReadConfirmOpen, setArchiveReadConfirmOpen] = useState(false);
+  const [deleteReadConfirmOpen, setDeleteReadConfirmOpen] = useState(false);
+  const [viewingNotification, setViewingNotification] =
+    useState<NotificationRecordDTO | null>(null);
   const [loadedPageCount, setLoadedPageCount] = useState(1);
   const [pendingNewItems, setPendingNewItems] = useState<NotificationRecordDTO[]>([]);
 
@@ -245,11 +253,19 @@ export function NotificationsClient() {
         broadcast.operation === 'MARK_READ' ||
         broadcast.operation === 'MARK_UNREAD' ||
         broadcast.operation === 'ARCHIVE' ||
-        broadcast.operation === 'ARCHIVE_ALL_READ'
+        broadcast.operation === 'ARCHIVE_ALL_READ' ||
+        broadcast.operation === 'DELETE' ||
+        broadcast.operation === 'DELETE_READ'
       ) {
         setItems((prev) => {
           const next: NotificationRecordDTO[] = [];
           for (const item of prev) {
+            if (broadcast.operation === 'DELETE' && idSet.has(item.id)) {
+              continue;
+            }
+            if (broadcast.operation === 'DELETE_READ' && item.read) {
+              continue;
+            }
             let updated = item;
             if (broadcast.operation === 'MARK_ALL_READ') {
               updated = {
@@ -456,6 +472,38 @@ export function NotificationsClient() {
     }
   };
 
+  const handleDelete = async (n: NotificationRecordDTO) => {
+    setBusyId(n.id);
+    const ok = await deleteNotification(n.id);
+    if (ok) {
+      setItems((prev) => prev.filter((item) => item.id !== n.id));
+      setTotalCount((c) => Math.max(0, c - 1));
+      setViewingNotification((cur) => (cur?.id === n.id ? null : cur));
+    }
+    setBusyId(null);
+  };
+
+  const handleDeleteReadNotifications = async () => {
+    setDeleteReadConfirmOpen(false);
+    const ok = await deleteReadNotifications();
+    if (ok) {
+      setLoading(true);
+      await loadFeed({ append: false });
+    }
+  };
+
+  const handleViewNotification = (n: NotificationRecordDTO) => {
+    if (!n.read && status !== 'ARCHIVED') {
+      void handleMarkRead(n);
+    }
+    setViewingNotification(n);
+  };
+
+  const activeViewingNotification = viewingNotification
+    ? (items.find((item) => item.id === viewingNotification.id) ??
+      viewingNotification)
+    : null;
+
   return (
     <div className="mx-auto max-w-[960px] space-y-5">
       <PageHeader
@@ -504,14 +552,24 @@ export function NotificationsClient() {
               </button>
             )}
             {status !== 'ARCHIVED' && (
-              <button
-                type="button"
-                onClick={() => setArchiveReadConfirmOpen(true)}
-                className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-              >
-                <Archive className="h-3.5 w-3.5 text-slate-500" />
-                Archive Read
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => setArchiveReadConfirmOpen(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-slate-200 bg-white px-3.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                >
+                  <Archive className="h-3.5 w-3.5 text-slate-500" />
+                  Archive Read
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDeleteReadConfirmOpen(true)}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-[10px] border border-rose-200 bg-white px-3.5 text-xs font-medium text-rose-600 hover:bg-rose-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Delete Read
+                </button>
+              </>
             )}
             <Link
               href="/dashboard/settings/notifications"
@@ -785,6 +843,16 @@ export function NotificationsClient() {
                   </button>
 
                   <div className="flex shrink-0 items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={busyId === n.id}
+                      onClick={() => handleViewNotification(n)}
+                      title="View notification"
+                      aria-label="View notification"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:bg-indigo-50 hover:text-[#635BDB] disabled:opacity-50"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                    </button>
                     {status !== 'ARCHIVED' && (
                       <button
                         type="button"
@@ -821,6 +889,16 @@ export function NotificationsClient() {
                         <Archive className="h-3.5 w-3.5" />
                       )}
                     </button>
+                    <button
+                      type="button"
+                      disabled={busyId === n.id}
+                      onClick={() => void handleDelete(n)}
+                      title="Delete notification"
+                      aria-label="Delete notification"
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-200 bg-white text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-50"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
                   </div>
                 </div>
               );
@@ -852,7 +930,50 @@ export function NotificationsClient() {
         title="Archive all read notifications?"
         description="Read notifications will move to the Archived tab. Unread notifications will remain active."
         confirmLabel="Archive Read"
+        noteLabel=""
         onConfirm={() => void handleArchiveAllRead()}
+      />
+
+      <ConfirmDialog
+        open={deleteReadConfirmOpen}
+        onClose={() => setDeleteReadConfirmOpen(false)}
+        title="Delete all read notifications?"
+        description="Read notifications in your active feed will be permanently deleted. Unread and archived notifications will remain."
+        confirmLabel="Delete Read"
+        variant="danger"
+        noteLabel=""
+        onConfirm={() => void handleDeleteReadNotifications()}
+      />
+
+      <NotificationDetailModal
+        notification={activeViewingNotification}
+        open={Boolean(activeViewingNotification)}
+        onClose={() => setViewingNotification(null)}
+        onMarkRead={
+          status !== 'ARCHIVED'
+            ? (id) => {
+                const target = items.find((item) => item.id === id);
+                if (target) return handleMarkRead(target);
+              }
+            : undefined
+        }
+        onMarkUnread={
+          status !== 'ARCHIVED'
+            ? (id) => {
+                const target = items.find((item) => item.id === id);
+                if (target) return handleMarkUnread(target);
+              }
+            : undefined
+        }
+        onDelete={(id) => {
+          const target = items.find((item) => item.id === id) ?? activeViewingNotification;
+          if (target) return handleDelete(target);
+        }}
+        onOpenTask={openTaskDrawer}
+        busy={
+          Boolean(activeViewingNotification) &&
+          busyId === activeViewingNotification?.id
+        }
       />
     </div>
   );

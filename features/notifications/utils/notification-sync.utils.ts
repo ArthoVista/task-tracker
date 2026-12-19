@@ -265,6 +265,8 @@ export function parseSanitizedBroadcastMessage(
     candidate.operation !== 'ARCHIVE' &&
     candidate.operation !== 'RESTORE' &&
     candidate.operation !== 'ARCHIVE_ALL_READ' &&
+    candidate.operation !== 'DELETE' &&
+    candidate.operation !== 'DELETE_READ' &&
     candidate.operation !== 'DELTA'
   ) {
     return null;
