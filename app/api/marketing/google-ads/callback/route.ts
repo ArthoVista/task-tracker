@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireMarketingPermission } from '@/features/marketing/lib/authorization';
-import { inspectGoogleAdsConfig } from '@/features/marketing/lib/google-ads/client';
+import {
+  getGoogleAdsApiBaseUrl,
+  inspectGoogleAdsConfig,
+} from '@/features/marketing/lib/google-ads/client';
 import { verifySignedMarketingOAuthState } from '@/features/marketing/lib/token-crypto';
 import { saveEncryptedOAuthAccountConnection } from '@/features/marketing/services/integrations.service';
 
@@ -72,28 +75,27 @@ export async function GET(request: NextRequest) {
       return NextResponse.redirect(redirectBase);
     }
 
-    let discoveredCustomerId = 'pending-selection';
-    if (cfg.developerToken) {
-      try {
-        const listRes = await fetch(
-          'https://googleads.googleapis.com/v18/customers:listAccessibleCustomers',
-          {
-            headers: {
-              Authorization: `Bearer ${tokenJson.access_token}`,
-              'developer-token': cfg.developerToken,
-            },
-          }
-        );
-        if (listRes.ok) {
-          const listData = (await listRes.json()) as { resourceNames?: string[] };
-          const first = listData.resourceNames?.[0];
-          if (first) {
-            discoveredCustomerId = first.replace('customers/', '');
-          }
-        }
-      } catch {
-        // Leave pending-selection if accessible customers discovery cannot complete
+    let discoveredCustomerId = cfg.customerId || 'pending-selection';
+    try {
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${tokenJson.access_token}`,
+      };
+      if (cfg.developerToken) {
+        headers['developer-token'] = cfg.developerToken;
       }
+      const listRes = await fetch(
+        `${getGoogleAdsApiBaseUrl()}/customers:listAccessibleCustomers`,
+        { headers }
+      );
+      if (listRes.ok) {
+        const listData = (await listRes.json()) as { resourceNames?: string[] };
+        const first = listData.resourceNames?.[0];
+        if (first) {
+          discoveredCustomerId = first.replace('customers/', '');
+        }
+      }
+    } catch {
+      // Leave pending-selection / configured customerId if discovery cannot complete
     }
 
     await saveEncryptedOAuthAccountConnection({

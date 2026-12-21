@@ -6,11 +6,42 @@ import {
 } from '../token-crypto';
 import type { PlatformConnectionReadinessDTO } from '../../types';
 
+export const DEFAULT_GOOGLE_ADS_API_VERSION = 'v26';
+
+export function resolveGoogleAdsApiVersion(
+  env: Record<string, string | undefined> = process.env
+): string {
+  const raw = env.GOOGLE_ADS_API_VERSION?.trim();
+  if (raw && /^v\d+$/.test(raw)) {
+    return raw;
+  }
+  return DEFAULT_GOOGLE_ADS_API_VERSION;
+}
+
+export function getGoogleAdsApiBaseUrl(
+  env: Record<string, string | undefined> = process.env
+): string {
+  return `https://googleads.googleapis.com/${resolveGoogleAdsApiVersion(env)}`;
+}
+
+/**
+ * Normalizes a Google Ads Customer ID or Manager Account (MCC) ID to 10 numeric digits.
+ * Returns null if the input does not contain exactly 10 digits.
+ */
+export function normalizeGoogleAdsCustomerId(raw?: string | null): string | null {
+  if (!raw) return null;
+  const digits = raw.replace(/[^0-9]/g, '');
+  if (digits.length !== 10) return null;
+  return digits;
+}
+
 export interface GoogleAdsEnvConfig {
+  apiVersion: string;
   clientId: string;
   clientSecret: string;
   developerToken: string;
   redirectUri: string;
+  customerId: string;
   loginCustomerId: string;
   missingVars: string[];
   oauthConfigured: boolean;
@@ -20,28 +51,32 @@ export interface GoogleAdsEnvConfig {
 export function inspectGoogleAdsConfig(
   env: Record<string, string | undefined> = process.env
 ): GoogleAdsEnvConfig {
+  const apiVersion = resolveGoogleAdsApiVersion(env);
   const clientId = env.GOOGLE_ADS_CLIENT_ID?.trim() || '';
   const clientSecret = env.GOOGLE_ADS_CLIENT_SECRET?.trim() || '';
+  // Legacy optional header — Google Ads API access moved to Google Cloud project management (Sept 2026)
   const developerToken = env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() || '';
   const redirectUri = env.GOOGLE_ADS_REDIRECT_URI?.trim() || '';
-  const loginCustomerId = env.GOOGLE_ADS_LOGIN_CUSTOMER_ID?.trim() || '';
+  const customerId = normalizeGoogleAdsCustomerId(env.GOOGLE_ADS_CUSTOMER_ID) ?? '';
+  const loginCustomerId = normalizeGoogleAdsCustomerId(env.GOOGLE_ADS_LOGIN_CUSTOMER_ID) ?? '';
   const hasEncKey = Boolean(resolveMarketingEncryptionKey(env));
 
   const missingVars: string[] = [];
   if (!clientId) missingVars.push('GOOGLE_ADS_CLIENT_ID');
   if (!clientSecret) missingVars.push('GOOGLE_ADS_CLIENT_SECRET');
   if (!redirectUri) missingVars.push('GOOGLE_ADS_REDIRECT_URI');
-  if (!developerToken) missingVars.push('GOOGLE_ADS_DEVELOPER_TOKEN');
   if (!hasEncKey) missingVars.push('MARKETING_ENCRYPTION_KEY');
 
   const oauthConfigured = Boolean(clientId && clientSecret && redirectUri && hasEncKey);
-  const apiConfigured = Boolean(oauthConfigured && developerToken);
+  const apiConfigured = oauthConfigured;
 
   return {
+    apiVersion,
     clientId,
     clientSecret,
     developerToken,
     redirectUri,
+    customerId,
     loginCustomerId,
     missingVars,
     oauthConfigured,
@@ -64,8 +99,7 @@ export function evaluateGoogleAdsReadiness(
       connectedAccountsCount: connectedCount,
       status: 'CONNECTED',
       statusDetail: `${connectedCount} Google Ads account(s) authorized.`,
-      requirementsNotice:
-        'Using official Google Ads API v18 GAQL queries via OAuth 2.0 encrypted credentials.',
+      requirementsNotice: `Using official Google Ads API ${cfg.apiVersion} GAQL queries via OAuth 2.0 encrypted credentials (Google Cloud project-based access).`,
     };
   }
   if (cfg.oauthConfigured && cfg.apiConfigured) {
@@ -78,9 +112,9 @@ export function evaluateGoogleAdsReadiness(
       connectedAccountsCount: 0,
       status: 'PENDING_OAUTH',
       statusDetail:
-        'OAuth credentials and developer token configured. Complete Google Ads OAuth authorization to link an Ads customer account.',
+        'OAuth credentials configured. Complete Google Ads OAuth authorization to link an Ads customer account.',
       requirementsNotice:
-        'Requires Google Ads API OAuth consent (`https://www.googleapis.com/auth/adwords`).',
+        'Requires Google Ads API OAuth consent (`https://www.googleapis.com/auth/adwords`) on an approved Google Cloud project.',
     };
   }
   return {
@@ -93,7 +127,7 @@ export function evaluateGoogleAdsReadiness(
     status: 'CONFIGURATION_REQUIRED',
     statusDetail: `Pending server configuration: ${cfg.missingVars.join(', ')}. Real API sync remains disabled until configured.`,
     requirementsNotice:
-      'Requires approved Google Ads Developer Token and OAuth 2.0 client credentials.',
+      'Requires Google Cloud project with Google Ads API enabled and OAuth 2.0 Web Client credentials (GOOGLE_ADS_DEVELOPER_TOKEN is optional legacy).',
   };
 }
 
@@ -268,16 +302,10 @@ export async function fetchGoogleAdsCampaignMetrics(params: {
 > {
   const env = params.env ?? process.env;
   const cfg = inspectGoogleAdsConfig(env);
-  if (!cfg.developerToken) {
-    return {
-      ok: false,
-      error: 'GOOGLE_ADS_DEVELOPER_TOKEN is required to query Google Ads API.',
-    };
-  }
 
-  const cleanCustomerId = params.customerId.replace(/[^0-9]/g, '');
+  const cleanCustomerId = normalizeGoogleAdsCustomerId(params.customerId);
   if (!cleanCustomerId) {
-    return { ok: false, error: 'Valid numeric Google Ads Customer ID is required.' };
+    return { ok: false, error: 'Valid 10-digit numeric Google Ads Customer ID is required.' };
   }
 
   const gaql = `
@@ -298,21 +326,21 @@ export async function fetchGoogleAdsCampaignMetrics(params: {
 
   const headers: Record<string, string> = {
     Authorization: `Bearer ${params.accessToken}`,
-    'developer-token': cfg.developerToken,
     'Content-Type': 'application/json',
   };
-  const cleanMcc = (params.managerCustomerId || cfg.loginCustomerId).replace(
-    /[^0-9]/g,
-    ''
-  );
-  if (cleanMcc) {
+  // Include legacy developer-token header ONLY if explicitly configured
+  if (cfg.developerToken) {
+    headers['developer-token'] = cfg.developerToken;
+  }
+  const cleanMcc = normalizeGoogleAdsCustomerId(params.managerCustomerId || cfg.loginCustomerId);
+  if (cleanMcc && cleanMcc !== cleanCustomerId) {
     headers['login-customer-id'] = cleanMcc;
   }
 
   const fetchFn = params.transport?.fetchImpl ?? fetch;
   const res = await fetchWithRetry(
     fetchFn,
-    `https://googleads.googleapis.com/v18/customers/${cleanCustomerId}/googleAds:search`,
+    `${getGoogleAdsApiBaseUrl(env)}/customers/${cleanCustomerId}/googleAds:search`,
     {
       method: 'POST',
       headers,

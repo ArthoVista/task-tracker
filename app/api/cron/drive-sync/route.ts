@@ -2,7 +2,6 @@ import { timingSafeEqual } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { inspectGoogleDriveEnvConfig } from '@/features/drive-management/lib/google-drive/auth';
 
-export const dynamic = 'force-dynamic';
 export const maxDuration = 60;
 
 export function isAuthorizedDriveCronRequest(

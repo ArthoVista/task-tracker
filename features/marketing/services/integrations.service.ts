@@ -41,12 +41,22 @@ import type {
   PlatformConnectionReadinessDTO,
 } from '../types';
 
+export interface PlatformDailyMetricDTO {
+  metricDate: string;
+  campaignId: string;
+  impressions: number;
+  clicks: number;
+  spendPaise: number;
+  conversionsCount: number;
+}
+
 export interface PlatformPortalDataDTO {
   context: MarketingPortalContextDTO;
   readiness: PlatformConnectionReadinessDTO;
   accounts: MarketingPlatformAccountDTO[];
   campaigns: MarketingCampaignDTO[];
   syncLogs: MarketingSyncLogDTO[];
+  dailyMetrics?: PlatformDailyMetricDTO[];
 }
 
 export async function getPlatformIntegrationData(
@@ -92,6 +102,18 @@ export async function getPlatformIntegrationData(
         ? evaluateGoogleAdsReadiness(connectedCount)
         : evaluateMetaAdsReadiness(connectedCount);
 
+    const dailyMetrics: PlatformDailyMetricDTO[] = metrics
+      .filter((m) => m.campaign.platform === platform)
+      .map((m) => ({
+        metricDate: m.metricDate,
+        campaignId: m.campaignId,
+        impressions: m.impressions,
+        clicks: m.clicks,
+        spendPaise: Math.round(Number(m.spendAmount) * 100),
+        conversionsCount: m.conversionsCount,
+      }))
+      .sort((a, b) => a.metricDate.localeCompare(b.metricDate));
+
     return {
       context,
       readiness,
@@ -102,6 +124,7 @@ export async function getPlatformIntegrationData(
         attributions,
       }),
       syncLogs,
+      dailyMetrics,
     };
   } catch (err) {
     if (!isMarketingTableMissingError(err)) throw err;
@@ -111,6 +134,7 @@ export async function getPlatformIntegrationData(
       accounts: [],
       campaigns: [],
       syncLogs: [],
+      dailyMetrics: [],
     };
   }
 }
@@ -653,19 +677,61 @@ export async function triggerManualPlatformSyncService(
       env
     );
 
-    const syncLog = await prisma.marketingSyncLog.create({
-      data: {
-        workspaceId: context.workspaceId,
-        platformAccountId: tokenBundle.id,
-        platform: input.platform,
-        syncType: 'MANUAL_SYNC',
-        status: 'RUNNING',
-        idempotencyKey: computedIdempKey,
-        triggeredById: user.id,
-      },
-      select: { id: true },
-    });
-    syncLogId = syncLog.id;
+    if (existingSync) {
+      if (existingSync.status === 'COMPLETED' || existingSync.status === 'RUNNING') {
+        return {
+          ok: true as const,
+          deduplicated: true,
+          campaignsSynced: existingSync.campaignsSynced,
+          metricsUpserted: existingSync.metricsUpserted,
+        };
+      }
+
+      if (existingSync.status === 'FAILED') {
+        const claimed = await prisma.marketingSyncLog.updateMany({
+          where: {
+            id: existingSync.id,
+            workspaceId: context.workspaceId,
+            status: 'FAILED',
+          },
+          data: {
+            status: 'RUNNING',
+            errorSummary: '',
+            campaignsSynced: 0,
+            metricsUpserted: 0,
+            adsSynced: 0,
+            startedAt: new Date(),
+            completedAt: null,
+            triggeredById: user.id,
+          },
+        });
+        if (claimed.count === 0) {
+          return {
+            ok: true as const,
+            deduplicated: true,
+            campaignsSynced: existingSync.campaignsSynced,
+            metricsUpserted: existingSync.metricsUpserted,
+          };
+        }
+        syncLogId = existingSync.id;
+      }
+    }
+
+    if (!syncLogId) {
+      const syncLog = await prisma.marketingSyncLog.create({
+        data: {
+          workspaceId: context.workspaceId,
+          platformAccountId: tokenBundle.id,
+          platform: input.platform,
+          syncType: 'MANUAL_SYNC',
+          status: 'RUNNING',
+          idempotencyKey: computedIdempKey,
+          triggeredById: user.id,
+        },
+        select: { id: true },
+      });
+      syncLogId = syncLog.id;
+    }
 
     let campaignsSynced = 0;
     let metricsUpserted = 0;
@@ -688,7 +754,7 @@ export async function triggerManualPlatformSyncService(
         });
         if (!refreshed.ok) {
           await prisma.marketingSyncLog.update({
-            where: { id: syncLog.id },
+            where: { id: syncLogId },
             data: {
               status: 'FAILED',
               errorSummary: refreshed.error,
@@ -722,7 +788,7 @@ export async function triggerManualPlatformSyncService(
       if (!apiRes.ok) {
         await Promise.all([
           prisma.marketingSyncLog.update({
-            where: { id: syncLog.id },
+            where: { id: syncLogId },
             data: {
               status: 'FAILED',
               errorSummary: apiRes.error,
@@ -778,7 +844,7 @@ export async function triggerManualPlatformSyncService(
       if (!metaRes.ok) {
         await Promise.all([
           prisma.marketingSyncLog.update({
-            where: { id: syncLog.id },
+            where: { id: syncLogId },
             data: {
               status: 'FAILED',
               errorSummary: metaRes.error,
@@ -829,7 +895,7 @@ export async function triggerManualPlatformSyncService(
 
     await Promise.all([
       prisma.marketingSyncLog.update({
-        where: { id: syncLog.id },
+        where: { id: syncLogId },
         data: {
           status: 'COMPLETED',
           campaignsSynced,

@@ -39,6 +39,8 @@ function getMarketingRouteIcon(key: string) {
       return Globe;
     case 'meta-ads':
       return Share2;
+    case 'website-traffic':
+      return BarChart3;
     case 'leads':
       return Target;
     case 'utm-builder':

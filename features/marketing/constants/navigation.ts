@@ -30,6 +30,13 @@ export const MARKETING_PORTAL_ROUTES: MarketingRouteSpec[] = [
     description: 'Meta Business OAuth, Facebook Pages, Ad Accounts, and insights sync.',
   },
   {
+    key: 'website-traffic',
+    label: 'Website Traffic (GA4)',
+    href: '/marketing/website-traffic',
+    requiredPermission: 'marketing.portal.view',
+    description: 'Live Google Analytics 4 traffic, channels, and top pages for arthovista.com.',
+  },
+  {
     key: 'leads',
     label: 'Leads & Attribution',
     href: '/marketing/leads',

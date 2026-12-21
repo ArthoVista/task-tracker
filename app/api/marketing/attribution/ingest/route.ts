@@ -49,8 +49,19 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  const workspaceId = process.env.MARKETING_ATTRIBUTION_WORKSPACE_ID?.trim() || '';
+  if (!workspaceId) {
+    return NextResponse.json(
+      {
+        ok: false,
+        error:
+          'MARKETING_ATTRIBUTION_WORKSPACE_ID is not configured on the server.',
+      },
+      { status: 503 }
+    );
+  }
+
   try {
-    const workspaceId = 'default';
     let campaignId: string | null = null;
 
     if (parsed.data.utmCampaign) {

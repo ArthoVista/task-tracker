@@ -26,7 +26,9 @@ export function evaluateMarketingIntegrationReadiness(
     env.META_ADS_ACCESS_TOKEN?.trim() && env.META_AD_ACCOUNT_ID?.trim()
   );
   const hasGoogleAds = Boolean(
-    env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() && env.GOOGLE_ADS_CUSTOMER_ID?.trim()
+    env.GOOGLE_ADS_CLIENT_ID?.trim() &&
+      env.GOOGLE_ADS_CLIENT_SECRET?.trim() &&
+      env.GOOGLE_ADS_REDIRECT_URI?.trim()
   );
   const hasGa4 = Boolean(
     env.GA4_PROPERTY_ID?.trim() || env.NEXT_PUBLIC_GA_MEASUREMENT_ID?.trim()
@@ -54,19 +56,18 @@ export function evaluateMarketingIntegrationReadiness(
       id: 'google_ads',
       platformName: 'Google Ads',
       category: 'ADVERTISING',
-      connectionStatus: hasGoogleAds
-        ? 'CONFIGURATION_REQUIRED'
-        : 'NOT_IMPLEMENTED',
-      supportsMarketingAttribution: false,
+      connectionStatus: 'CONFIGURATION_REQUIRED',
+      supportsMarketingAttribution: true,
       summary: hasGoogleAds
-        ? 'Google Ads variables detected, but campaign ingestion tables and sync workers are not implemented.'
-        : 'Not connected. Google Drive OAuth in Drive Management does not provide Google Ads spend or conversion scopes.',
+        ? 'Google Ads OAuth client variables detected. Complete OAuth authorization and select a target customer account to activate sync.'
+        : 'Google Ads OAuth client & GAQL sync are implemented. Configure Google Ads OAuth credentials in the server environment to connect.',
       availableSignals: [],
-      missingPrerequisites: [
-        'Google Ads API OAuth scopes & customer sync worker',
-        'GOOGLE_ADS_DEVELOPER_TOKEN & GOOGLE_ADS_CUSTOMER_ID',
-        'MarketingCampaign & MarketingAdSpend Prisma models',
-      ],
+      missingPrerequisites: hasGoogleAds
+        ? ['Complete OAuth authorization via /marketing/google-ads']
+        : [
+            'GOOGLE_ADS_CLIENT_ID, GOOGLE_ADS_CLIENT_SECRET & GOOGLE_ADS_REDIRECT_URI',
+            'MARKETING_ENCRYPTION_KEY (recommended dedicated 64-hex key)',
+          ],
     },
     {
       id: 'google_analytics',

@@ -45,6 +45,7 @@ export interface MarketingRouteSpec {
     | 'campaigns'
     | 'google-ads'
     | 'meta-ads'
+    | 'website-traffic'
     | 'leads'
     | 'utm-builder'
     | 'budget'
